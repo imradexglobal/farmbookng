@@ -1,0 +1,334 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return isSignedIn() && request.auth.token.email == 'adebowaleabdulwasiu.00@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isOwner() || (isSignedIn()
+        && request.auth.token.email_verified == true
+        && userDocExists()
+        && userData().active != false
+        && userData().inviteStatus != 'pending'
+        && userData().inviteStatus != 'revoked');
+    }
+
+    function isAdmin() {
+      return isOwner() || (isActiveUser() && (request.auth.token.role == 'admin' || request.auth.token.role == 'owner' || (userDocExists() && (userData().role == 'admin' || userData().role == 'owner'))));
+    }
+
+    function hasPerm(perm) {
+      return isAdmin() || (isActiveUser() && userDocExists() && userData().permissions[perm] == true);
+    }
+
+    function canManageDatabaseImports() {
+      return hasPerm('can_manage_database_imports');
+    }
+
+    function hasLegacyCombinedOrderPermissions() {
+      return isActiveUser() && userDocExists()
+        && userData().permissions.get('can_read_sales', null) == null
+        && userData().permissions.get('can_create_sales', null) == null
+        && userData().permissions.get('can_edit_sales', null) == null
+        && userData().permissions.get('can_delete_sales', null) == null
+        && userData().permissions.get('can_read_purchases', null) == null
+        && userData().permissions.get('can_create_purchases', null) == null
+        && userData().permissions.get('can_edit_purchases', null) == null
+        && userData().permissions.get('can_delete_purchases', null) == null;
+    }
+
+    function hasOrderPermission(splitPermission, legacyPermission) {
+      return isAdmin() || hasPerm(splitPermission)
+        || (hasLegacyCombinedOrderPermissions() && hasPerm(legacyPermission));
+    }
+
+    function isSalesOrder(data) {
+      return data.orderType == 'Sale' || data.orderType == 'Return'
+        || (data.orderType == 'Other' && data.get('partyType', 'customer') == 'customer');
+    }
+
+    function isPurchaseOrder(data) {
+      return data.orderType == 'Purchase'
+        || (data.orderType == 'Other' && data.get('partyType', 'customer') == 'supplier');
+    }
+
+    function canReadOrder(data) {
+      return (isSalesOrder(data) && hasOrderPermission('can_read_sales', 'can_read_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermission('can_read_purchases', 'can_read_orders'))
+        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_read_orders'));
+    }
+
+    function canGetOrderForMutation(data) {
+      return canReadOrder(data)
+        || (isSalesOrder(data) && (hasOrderPermission('can_create_sales', 'can_create_orders') || hasOrderPermission('can_edit_sales', 'can_edit_orders') || hasOrderPermission('can_delete_sales', 'can_delete_orders')))
+        || (isPurchaseOrder(data) && (hasOrderPermission('can_create_purchases', 'can_create_orders') || hasOrderPermission('can_edit_purchases', 'can_edit_orders') || hasOrderPermission('can_delete_purchases', 'can_delete_orders')));
+    }
+
+    function canReadOrderMovement(data) {
+      return hasPerm('can_read_inventory')
+        || (data.sourceOrderId != null && exists(/databases/$(database)/documents/orders/$(data.sourceOrderId))
+          && (canEditOrder(get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data, get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data)
+            || canDeleteOrder(get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data)));
+    }
+
+    function canCreateOrderMovement(data) {
+      let parentPath = /databases/$(database)/documents/orders/$(data.sourceOrderId);
+      return data.sourceOrderId != null && (
+        (existsAfter(parentPath) && (canCreateOrder(getAfter(parentPath).data)
+          || canEditOrder(getAfter(parentPath).data, getAfter(parentPath).data)))
+        || (exists(parentPath) && canDeleteOrder(get(parentPath).data))
+      );
+    }
+
+    function canCreateOrder(data) {
+      return (isSalesOrder(data) && hasOrderPermission('can_create_sales', 'can_create_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermission('can_create_purchases', 'can_create_orders'))
+        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_create_orders'));
+    }
+
+    function canEditOrder(before, after) {
+      return (isSalesOrder(before) && isSalesOrder(after) && hasOrderPermission('can_edit_sales', 'can_edit_orders'))
+        || (isPurchaseOrder(before) && isPurchaseOrder(after) && hasOrderPermission('can_edit_purchases', 'can_edit_orders'))
+        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_edit_orders'));
+    }
+
+    function canDeleteOrder(data) {
+      return (isSalesOrder(data) && hasOrderPermission('can_delete_sales', 'can_delete_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermission('can_delete_purchases', 'can_delete_orders'))
+        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_delete_orders'));
+    }
+
+    function hasAllUnits() {
+      return isAdmin() || (isActiveUser() && userDocExists() && (userData().hasAllUnitsAccess == true || (userData().authorizedUnits != null && '*' in userData().authorizedUnits)));
+    }
+
+    function isUnitAuthorized(unitId, unitName) {
+      return hasAllUnits() || (
+        isActiveUser() && userDocExists() && userData().authorizedUnits != null && (
+          (unitId != null && unitId in userData().authorizedUnits) ||
+          (unitName != null && unitName in userData().authorizedUnits)
+        )
+      );
+    }
+
+    function dailyUnitName(data) {
+      return data.unitName != null
+        ? data.unitName
+        : get(/databases/$(database)/documents/batches/$(data.batchId)).data.buildingName;
+    }
+
+    // Username -> Auth Email lookup for login (get by exact doc only; list restricted)
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if isAdmin() || hasPerm('can_manage_users');
+      allow create, update, delete: if isAdmin() || hasPerm('can_manage_users');
+      allow update: if isSignedIn() && resource.data.uid == request.auth.uid
+        && request.auth.token.email_verified == true
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email']);
+    }
+
+    // User profiles, granular permissions, and authorizedUnits
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin() || hasPerm('can_manage_users') || hasPerm('can_manage_permissions'));
+      allow create: if isAdmin() || (hasPerm('can_manage_users') && request.resource.data.role != 'owner') || (isSignedIn() && request.auth.uid == uid && isOwner());
+      allow update: if isAdmin() || ((hasPerm('can_manage_users') || hasPerm('can_manage_permissions'))
+        && request.resource.data.role == resource.data.role)
+        || (isSignedIn() && request.auth.uid == uid && request.auth.token.email_verified == true
+          && resource.data.inviteStatus == 'pending'
+          && request.resource.data.inviteStatus == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt']))
+        || (isSignedIn() && request.auth.uid == uid && request.auth.token.email_verified == true
+          && resource.data.emailChangeRequest.requestedEmail == request.auth.token.email
+          && request.resource.data.email == request.auth.token.email
+          && !request.resource.data.keys().hasAny(['emailChangeRequest'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest']))
+        || (isSignedIn() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt']));
+      allow delete: if isAdmin();
+    }
+
+    // Central Farm Setup & Configuration
+    match /farmConfig/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isAdmin()
+        || hasPerm('can_create_farm_setup')
+        || hasPerm('can_edit_farm_setup')
+        || hasPerm('can_manage_farm_structure')
+        || hasPerm('can_manage_staff_designations')
+        || hasPerm('can_manage_operational_categories')
+        || hasPerm('can_manage_business_settings');
+    }
+
+    // Lookups, positions, permission templates, production targets
+    match /lookups/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isAdmin()
+        || hasPerm('can_manage_permissions')
+        || hasPerm('can_create_batches')
+        || hasPerm('can_edit_staff')
+        || hasPerm('can_edit_farm_setup')
+        || hasPerm('can_manage_staff_designations')
+        || hasPerm('can_manage_operational_categories');
+    }
+    match /targetProduction/{docId} {
+      allow read: if isActiveUser();
+      allow create: if isAdmin() || hasPerm('can_create_farm_setup') || hasPerm('can_edit_farm_setup');
+      allow update: if isAdmin() || hasPerm('can_edit_farm_setup');
+      allow delete: if isAdmin() || hasPerm('can_delete_farm_setup');
+    }
+
+    // Batches / Flocks (CRUD + Assignment Scope)
+    match /batches/{batchId} {
+      allow read: if (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_batches') || hasPerm('can_read_production') || hasPerm('can_read_daily_report') || hasPerm('can_view_reports'))
+        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName);
+      allow create: if (hasPerm('can_create_batches') || canManageDatabaseImports())
+        && isUnitAuthorized(request.resource.data.unitId, request.resource.data.buildingName);
+      allow update: if (hasPerm('can_edit_batches') || canManageDatabaseImports())
+        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName)
+        && isUnitAuthorized(request.resource.data.unitId, request.resource.data.buildingName);
+      allow delete: if (hasPerm('can_delete_batches') || canManageDatabaseImports())
+        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName);
+    }
+
+    // Daily Production Records (CRUD + Assignment Scope)
+    match /dailyRecords/{recordId} {
+      allow read: if (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_production') || hasPerm('can_read_daily_report') || hasPerm('can_view_reports'))
+        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data));
+      allow create: if (hasPerm('can_create_production') || canManageDatabaseImports())
+        && isUnitAuthorized(request.resource.data.unitId, dailyUnitName(request.resource.data));
+      allow update: if (hasPerm('can_edit_production') || hasPerm('can_approve_production') || canManageDatabaseImports())
+        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data))
+        && isUnitAuthorized(request.resource.data.unitId, dailyUnitName(request.resource.data));
+      allow delete: if (hasPerm('can_delete_production') || canManageDatabaseImports())
+        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data));
+    }
+
+    // Products & Inventory
+    match /products/{productId} {
+      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_inventory'));
+      allow create: if hasPerm('can_create_inventory') || canManageDatabaseImports();
+      allow update: if hasPerm('can_edit_inventory') || canManageDatabaseImports();
+      allow delete: if isAdmin() || hasPerm('can_delete_inventory') || canManageDatabaseImports();
+    }
+
+    // Immutable inventory audit events. Existing summary balances remain compatible.
+    match /stockMovements/{movementId} {
+      allow get: if isActiveUser() && (isAdmin() || canReadOrderMovement(resource.data));
+      allow list: if isActiveUser() && (isAdmin() || hasPerm('can_read_inventory'));
+      allow create: if hasPerm('can_create_inventory') || canManageDatabaseImports()
+        || (isActiveUser() && canCreateOrderMovement(request.resource.data));
+      allow update, delete: if isAdmin();
+    }
+
+    // Feed lot reconciliation adjustments used by the database importer.
+    match /feedStockAdjustments/{adjustmentId} {
+      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_inventory'));
+      allow create: if hasPerm('can_create_inventory') || hasPerm('can_edit_inventory') || canManageDatabaseImports();
+      allow update: if hasPerm('can_edit_inventory') || canManageDatabaseImports();
+      allow delete: if isAdmin() || canManageDatabaseImports();
+    }
+
+    // Customers & Vendors
+    match /customersVendors/{customerId} {
+      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_customers'));
+      allow create: if hasPerm('can_create_customers') || canManageDatabaseImports();
+      allow update: if hasPerm('can_edit_customers') || canManageDatabaseImports();
+      allow delete: if hasPerm('can_delete_customers') || canManageDatabaseImports();
+    }
+
+    // Sales and purchases remain in the shared orders collection, but each
+    // operation is authorized against its transaction type and split permission.
+    match /orders/{orderId} {
+      allow get: if isActiveUser() && (isAdmin() || canManageDatabaseImports()
+        || (!exists(/databases/$(database)/documents/orders/$(orderId)) && (hasOrderPermission('can_create_sales', 'can_create_orders') || hasOrderPermission('can_create_purchases', 'can_create_orders')))
+        || canGetOrderForMutation(resource.data));
+      allow list: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || canReadOrder(resource.data));
+      allow create: if isActiveUser() && (canManageDatabaseImports() || canCreateOrder(request.resource.data));
+      allow update: if isActiveUser() && (canManageDatabaseImports() || canEditOrder(resource.data, request.resource.data));
+      allow delete: if isActiveUser() && (canManageDatabaseImports() || canDeleteOrder(resource.data));
+    }
+
+    // Payments
+    match /payments/{paymentId} {
+      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_payments'));
+      allow create: if hasPerm('can_create_payments') || canManageDatabaseImports();
+      allow update: if isAdmin() || hasPerm('can_edit_payments') || canManageDatabaseImports();
+      allow delete: if isAdmin() || hasPerm('can_delete_payments') || canManageDatabaseImports();
+    }
+
+    // Operating Expenses / Cashbook
+    match /expenses/{expenseId} {
+      allow read: if isAdmin() || canManageDatabaseImports() || hasPerm('can_read_finance');
+      allow create: if hasPerm('can_create_expense') || canManageDatabaseImports();
+      allow update: if hasPerm('can_edit_expense') || canManageDatabaseImports();
+      allow delete: if hasPerm('can_delete_expense') || canManageDatabaseImports();
+    }
+
+    // Staff & HR Directory
+    match /staff/{staffId} {
+      allow read: if isAdmin() || hasPerm('can_read_staff') || hasPerm('can_manage_users') || hasPerm('can_manage_permissions');
+      allow create: if hasPerm('can_create_staff');
+      allow update: if hasPerm('can_edit_staff') || hasPerm('can_manage_users')
+        || (isSignedIn() && request.auth.token.email_verified == true && userDocExists()
+          && userData().staffProfileId == staffId
+          && resource.data.authUid == request.auth.uid
+          && resource.data.inviteStatus == 'pending'
+          && request.resource.data.inviteStatus == 'accepted'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt']))
+        || (isSignedIn() && request.auth.token.email_verified == true && userDocExists()
+          && userData().staffProfileId == staffId
+          && resource.data.authUid == request.auth.uid
+          && resource.data.emailChangeRequest.requestedEmail == request.auth.token.email
+          && request.resource.data.email == request.auth.token.email
+          && !request.resource.data.keys().hasAny(['emailChangeRequest'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest']));
+      allow delete: if hasPerm('can_delete_staff');
+    }
+
+    // Pre-aggregated Summaries
+    match /summaries/{docId} {
+      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports());
+      allow write: if isActiveUser() && (isAdmin() || canManageDatabaseImports());
+    }
+
+    // Immutable Audit Logs
+    match /auditLogs/{logId} {
+      allow read: if isAdmin() || hasPerm('can_view_audit');
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    // Immutable client outbox operations. A retry may write the same operation
+    // ID again, but it cannot alter the operation's identity or payload.
+    match /syncOperations/{operationId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser()
+        && request.resource.data.operationId == operationId;
+      allow update: if isActiveUser()
+        && resource.data.operationId == operationId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([]);
+      allow delete: if false;
+    }
+
+    match /syncConflicts/{conflictId} {
+      allow read: if isAdmin();
+      allow create: if isActiveUser() && request.resource.data.conflictId == conflictId;
+      allow update, delete: if isAdmin();
+    }
+  }
+}

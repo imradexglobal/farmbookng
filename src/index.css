@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+/* Hide native number spinners; keyboard arrows are also disabled globally in AppRoutes. */
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+@layer components {
+  .input {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid rgb(203 213 225);
+    border-radius: 0.5rem;
+    background: white;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+  }
+
+  .input:focus {
+    outline: 2px solid rgb(16 185 129 / 0.25);
+    border-color: rgb(5 150 105);
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}

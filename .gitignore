@@ -1,0 +1,47 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local Firebase state and caches
+.firebase/
+.firebase-cli/
+.npm-cache/
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+
+# Local backups and private project metadata
+backups/
+.manus/
+*.tmp
+*.log
+
+# Local databases, exports, and sensitive farm records
+*.db
+*.sqlite
+*.sqlite3
+*.accdb
+*.mdb
+audit-*.json
+FarmBook_*.db
+FarmBook_Cleanup_Report_*.md
+FarmBook_Database_Export_*.txt
+Reset_Test_*.db
+migration/raw_json/
+migration/access_counts.json
+migration/*staging*.db
+migration/*report*.md
+
+# Platform noise
+.DS_Store
+Thumbs.db
