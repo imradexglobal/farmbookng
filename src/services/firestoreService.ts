@@ -1,8 +1,6 @@
 import {
   addDoc,
-  collection,
   deleteDoc,
-  doc,
   getDoc,
   getDocFromCache,
   getDocs,
@@ -33,12 +31,23 @@ import type {
   TargetProduction,
   UserRole,
 } from '../types/farm';
+import { compactPermissions, type PermissionMap, type PositionTemplate } from '../types/permissions';
 import { extractPenFromBatchId, extractPenFromProductName } from '../utils/farmCalculations';
 import { validateOrderItems } from '../utils/transactionValidation';
 import { buildOrderStockMovements, buildStockMovementReversal } from '../utils/stockMovementBuilder';
 import { validatePaymentAllocations } from '../utils/paymentAllocation';
 import { isFeedItem, isNonEggInventoryItem } from '../utils/inventoryCategories';
 import { queueMutation } from './outboxService';
+import {
+  getActiveTenantId,
+  requireActiveTenantId,
+  subscribeToActiveTenantChange,
+  tenantCacheKey,
+  tenantCollection,
+  tenantDoc,
+  withTenantId,
+  type TenantSubcollection,
+} from './tenantPaths';
 
 /**
  * Recursively strips `undefined` properties because Firestore rejects `undefined` values in set/transaction calls.
@@ -67,27 +76,40 @@ export async function logAudit(
   entityId: string,
   summary: string
 ) {
+  const tenantId = getActiveTenantId();
+  if (!tenantId) return;
   try {
-    await addDoc(collection(db, 'auditLogs'), {
-      timestamp: new Date().toISOString(),
-      userEmail,
-      userRole,
-      action,
-      entity,
-      entityId,
-      summary,
-    });
+    await addDoc(
+      tenantCollection('auditLogs', tenantId),
+      withTenantId(
+        {
+          timestamp: new Date().toISOString(),
+          userEmail,
+          userRole,
+          action,
+          entity,
+          entityId,
+          summary,
+        },
+        tenantId
+      )
+    );
   } catch {
     // Non-blocking when offline; Firestore queues writes automatically
   }
 }
 
-export async function fetchCollection<T>(name: string, ...constraints: QueryConstraint[]): Promise<T[]> {
-  const q = constraints.length > 0 ? query(collection(db, name), ...constraints) : collection(db, name);
+export async function fetchCollection<T>(
+  name: TenantSubcollection,
+  ...constraints: QueryConstraint[]
+): Promise<T[]> {
+  const tenantId = requireActiveTenantId();
+  const baseCollection = tenantCollection(name, tenantId);
+  const q = constraints.length > 0 ? query(baseCollection, ...constraints) : baseCollection;
   // One collection listener performs the initial download and then receives
   // only server changes. UI reads are always served from Firestore's IndexedDB
   // cache, so route changes do not rerun billed server queries.
-  const queryKey = `${name}:${JSON.stringify(constraints)}`;
+  const queryKey = tenantCacheKey(`${name}:${JSON.stringify(constraints)}`, tenantId);
   await ensureQuerySync(name, q, queryKey);
   const snap = await getDocsFromCache(q).catch(() => null);
   if (!snap) return [];
@@ -133,7 +155,7 @@ function ensureQuerySync(name: string, q: ReturnType<typeof query>, queryKey: st
   return firstSync;
 }
 
-export async function getDocumentCacheFirst<T>(ref: ReturnType<typeof doc>): Promise<T | null> {
+export async function getDocumentCacheFirst<T>(ref: ReturnType<typeof tenantDoc>): Promise<T | null> {
   const key = ref.path;
   let firstSync = documentSyncs.get(key);
   if (!firstSync) {
@@ -171,8 +193,12 @@ export function stopBackgroundReadSync() {
   documentSyncs.clear();
 }
 
-export async function getFarmSummaries(): Promise<FarmSummaries | null> {
-  return getDocumentCacheFirst<FarmSummaries>(doc(db, 'summaries', 'farmTotals'));
+subscribeToActiveTenantChange(() => {
+  stopBackgroundReadSync();
+});
+
+export async function getFarmSummaries(explicitTenantId?: string): Promise<FarmSummaries | null> {
+  return getDocumentCacheFirst<FarmSummaries>(tenantDoc('summaries', 'farmTotals', explicitTenantId));
 }
 
 export async function fetchLookups(): Promise<Record<string, LookupItem[]>> {
@@ -187,10 +213,11 @@ export async function fetchLookups(): Promise<Record<string, LookupItem[]>> {
 export const getBatches = () => fetchCollection<Batch>('batches', orderBy('registrationId', 'desc'));
 
 export async function saveBatch(batch: Omit<Batch, 'id'>, userEmail: string, role: UserRole) {
-  const docRef = doc(db, 'batches', batch.batchId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const docRef = tenantDoc('batches', batch.batchId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   const existing = await getDoc(docRef);
-  const cleanBatch = stripUndefined(batch);
+  const cleanBatch = stripUndefined(withTenantId(batch, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(docRef, cleanBatch, { merge: true });
   } else {
@@ -212,7 +239,7 @@ export async function saveBatch(batch: Omit<Batch, 'id'>, userEmail: string, rol
         summary.batchBalances[batch.batchId] = cur;
         if (!prevSnap.exists()) summary.counts.batches += 1;
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, stripUndefined(summary));
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(docRef, cleanBatch, { merge: true });
     });
@@ -222,8 +249,9 @@ export async function saveBatch(batch: Omit<Batch, 'id'>, userEmail: string, rol
 }
 
 export async function deleteBatch(batchId: string, userEmail: string, role: UserRole) {
-  const batchRef = doc(db, 'batches', batchId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const batchRef = tenantDoc('batches', batchId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   await runTransaction(db, async (tx) => {
     const sumSnap = await tx.get(sumRef);
     if (sumSnap.exists()) {
@@ -231,7 +259,7 @@ export async function deleteBatch(batchId: string, userEmail: string, role: User
       delete summary.batchBalances[batchId];
       if (summary.counts.batches > 0) summary.counts.batches -= 1;
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     tx.delete(batchRef);
   });
@@ -313,9 +341,10 @@ function applyDailyDelta(summary: FarmSummaries, rec: Omit<DailyRecord, 'id'>, s
 }
 
 export async function saveDailyRecord(record: Omit<DailyRecord, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  const recRef = doc(db, 'dailyRecords', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const cleanRecord = stripUndefined(record);
+  const tenantId = requireActiveTenantId();
+  const recRef = tenantDoc('dailyRecords', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const cleanRecord = stripUndefined(withTenantId(record, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(recRef, cleanRecord, { merge: true });
   } else {
@@ -330,7 +359,7 @@ export async function saveDailyRecord(record: Omit<DailyRecord, 'id'>, docId: st
         }
         applyDailyDelta(summary, cleanRecord, 1);
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, stripUndefined(summary));
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(recRef, cleanRecord, { merge: true });
     });
@@ -340,15 +369,16 @@ export async function saveDailyRecord(record: Omit<DailyRecord, 'id'>, docId: st
 }
 
 export async function deleteDailyRecord(docId: string, userEmail: string, role: UserRole) {
-  const recRef = doc(db, 'dailyRecords', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const recRef = tenantDoc('dailyRecords', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   await runTransaction(db, async (tx) => {
     const [prevSnap, sumSnap] = await Promise.all([tx.get(recRef), tx.get(sumRef)]);
     if (prevSnap.exists() && sumSnap.exists()) {
       const summary = sumSnap.data() as FarmSummaries;
       applyDailyDelta(summary, prevSnap.data() as Omit<DailyRecord, 'id'>, -1);
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, summary);
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     tx.delete(recRef);
   });
@@ -360,13 +390,16 @@ export const getTargetProduction = () => fetchCollection<TargetProduction>('targ
 
 export async function saveTargetProduction(target: TargetProduction, userEmail: string, role: UserRole, isNew: boolean) {
   if (!Number.isInteger(target.week) || target.week < 1) throw new Error('Production target week must be a positive whole number.');
-  await setDoc(doc(db, 'targetProduction', target.id), stripUndefined(target), { merge: true });
-  await queueMutation('targetProduction', target.id, 'upsert', stripUndefined(target) as unknown as Record<string, unknown>, `target-production:${target.week}`);
+  const tenantId = requireActiveTenantId();
+  const payload = stripUndefined(withTenantId(target as unknown as Record<string, unknown>, tenantId));
+  await setDoc(tenantDoc('targetProduction', target.id, tenantId), payload, { merge: true });
+  await queueMutation('targetProduction', target.id, 'upsert', payload, `target-production:${target.week}`);
   await logAudit(userEmail, role, isNew ? 'create' : 'update', 'targetProduction', target.id, `Saved production target for week ${target.week}`);
 }
 
 export async function deleteTargetProduction(target: TargetProduction, userEmail: string, role: UserRole) {
-  await deleteDoc(doc(db, 'targetProduction', target.id));
+  const tenantId = requireActiveTenantId();
+  await deleteDoc(tenantDoc('targetProduction', target.id, tenantId));
   await queueMutation('targetProduction', target.id, 'delete', undefined, `target-production:${target.week}`);
   await logAudit(userEmail, role, 'delete', 'targetProduction', target.id, `Deleted production target for week ${target.week}`);
 }
@@ -374,13 +407,16 @@ export async function deleteTargetProduction(target: TargetProduction, userEmail
 export const getProducts = () => fetchCollection<Product>('products', orderBy('productName', 'asc'));
 
 export async function saveProduct(product: Omit<Product, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  await setDoc(doc(db, 'products', docId), stripUndefined(product), { merge: true });
-  await queueMutation('products', docId, 'upsert', stripUndefined(product), `product:${docId}`);
+  const tenantId = requireActiveTenantId();
+  const cleanProduct = stripUndefined(withTenantId(product, tenantId));
+  await setDoc(tenantDoc('products', docId, tenantId), cleanProduct, { merge: true });
+  await queueMutation('products', docId, 'upsert', cleanProduct, `product:${docId}`);
   await logAudit(userEmail, role, isNew ? 'create' : 'update', 'products', docId, product.productName);
 }
 
 export async function deleteProduct(docId: string, productName: string, userEmail: string, role: UserRole) {
-  await deleteDoc(doc(db, 'products', docId));
+  const tenantId = requireActiveTenantId();
+  await deleteDoc(tenantDoc('products', docId, tenantId));
   await queueMutation('products', docId, 'delete', undefined, `product:${docId}`);
   await logAudit(userEmail, role, 'delete', 'products', docId, `Deleted unused product ${productName}`);
 }
@@ -388,9 +424,10 @@ export async function deleteProduct(docId: string, productName: string, userEmai
 export const getCustomersVendors = () => fetchCollection<CustomerVendor>('customersVendors', orderBy('companyName', 'asc'));
 
 export async function saveCustomerVendor(cv: Omit<CustomerVendor, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  const cvRef = doc(db, 'customersVendors', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const cleanCustomer = stripUndefined(cv);
+  const tenantId = requireActiveTenantId();
+  const cvRef = tenantDoc('customersVendors', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const cleanCustomer = stripUndefined(withTenantId(cv, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(cvRef, cleanCustomer, { merge: true });
   } else {
@@ -405,7 +442,7 @@ export async function saveCustomerVendor(cv: Omit<CustomerVendor, 'id'>, docId: 
         summary.customerBalances[cid] = cur;
         if (!prevSnap.exists()) summary.counts.customers += 1;
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, summary);
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(cvRef, cleanCustomer, { merge: true });
     });
@@ -415,16 +452,17 @@ export async function saveCustomerVendor(cv: Omit<CustomerVendor, 'id'>, docId: 
 }
 
 export async function deleteCustomerVendor(docId: string, customer: CustomerVendor, userEmail: string, role: UserRole) {
+  const tenantId = requireActiveTenantId();
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    await deleteDoc(doc(db, 'customersVendors', docId));
+    await deleteDoc(tenantDoc('customersVendors', docId, tenantId));
     await queueMutation('customersVendors', docId, 'delete', undefined, `customer-vendor:${docId}`);
     await logAudit(userEmail, role, 'delete', 'customersVendors', docId, `Queued deletion of account ${customer.companyName}`);
     return;
   }
-  const cvRef = doc(db, 'customersVendors', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const orderQuery = query(collection(db, 'orders'), where('customerId', '==', customer.customerId));
-  const paymentQuery = query(collection(db, 'payments'), where('customerId', '==', customer.customerId));
+  const cvRef = tenantDoc('customersVendors', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const orderQuery = query(tenantCollection('orders', tenantId), where('customerId', '==', customer.customerId));
+  const paymentQuery = query(tenantCollection('payments', tenantId), where('customerId', '==', customer.customerId));
   const [orderSnaps, paymentSnaps] = await Promise.all([getDocs(orderQuery), getDocs(paymentQuery)]);
   if (!orderSnaps.empty || !paymentSnaps.empty) {
     throw new Error('This account has linked orders or payments and cannot be deleted. You can edit its details or retain it instead.');
@@ -440,7 +478,7 @@ export async function deleteCustomerVendor(docId: string, customer: CustomerVend
       delete summary.customerBalances[String(customer.customerId)];
       summary.counts.customers = Math.max(0, summary.counts.customers - 1);
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     tx.delete(cvRef);
   });
@@ -453,10 +491,6 @@ export const getOrders = (maxRows = 100) =>
 export const getAllOrders = () =>
   fetchCollection<Order>('orders', orderBy('recordDate', 'desc'));
 
-/** Downloads only transaction types allowed by the caller's split permissions.
- * Sales includes Sale/Return and customer-side Other records; Purchases includes
- * Purchase and supplier-side Other records. Legacy accounts retain full history.
- */
 export async function getOrdersByAccess(access: { sales: boolean; purchases: boolean; legacyCombined?: boolean }): Promise<Order[]> {
   if (access.legacyCombined) return getAllOrders();
   const requests: Promise<Order[]>[] = [];
@@ -569,15 +603,14 @@ function repriceFeedLotUsage(summary: FarmSummaries, records: DailyRecord[], lot
 }
 
 export async function saveOrder(order: Omit<Order, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  const ordRef = doc(db, 'orders', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const ordRef = tenantDoc('orders', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   const validationIssues = validateOrderItems(order.items || [], order.orderType, order.totalAmount);
   if (validationIssues.length > 0) {
     throw new Error(validationIssues.map((issue) => issue.message).join(' '));
   }
-  const cleanOrder = stripUndefined(order);
-  // Daily records only store the lot and number of bags used. Load the full
-  // local-first history so a purchase price edit can update each affected batch.
+  const cleanOrder = stripUndefined(withTenantId(order, tenantId));
   const canRepriceFromCurrentHistory = typeof navigator === 'undefined' || navigator.onLine;
   const dailyRecordsForRepricing = order.orderType === 'Purchase' && !isNew && canRepriceFromCurrentHistory
     ? await getAllDailyRecords()
@@ -586,11 +619,15 @@ export async function saveOrder(order: Omit<Order, 'id'>, docId: string, userEma
   const isPosted = order.status !== 'Cancelled' && order.status !== 'Draft';
   const movementIdPrefix = isNew ? docId : `${docId}__edit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const builtMovements = isPosted ? buildOrderStockMovements(order, docId, userEmail, createdAt, movementIdPrefix) : { ids: [], movements: [] };
-  const orderWithMovementIds = stripUndefined({ ...cleanOrder, stockMovementIds: builtMovements.ids });
+  const orderWithMovementIds = stripUndefined(withTenantId({ ...cleanOrder, stockMovementIds: builtMovements.ids }, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(ordRef, orderWithMovementIds, { merge: true });
     for (const movement of builtMovements.movements) {
-      await setDoc(doc(db, 'stockMovements', movement.id), stripUndefined(movement.data), { merge: false });
+      await setDoc(
+        tenantDoc('stockMovements', movement.id, tenantId),
+        stripUndefined(withTenantId(movement.data, tenantId)),
+        { merge: false }
+      );
     }
   } else {
     await runTransaction(db, async (tx) => {
@@ -600,7 +637,7 @@ export async function saveOrder(order: Omit<Order, 'id'>, docId: string, userEma
       }
       const previousOrder = prevSnap.exists() ? prevSnap.data() as Omit<Order, 'id'> : null;
       const previousMovementSnaps = previousOrder?.stockMovementIds?.length
-        ? await Promise.all(previousOrder.stockMovementIds.map((movementId) => tx.get(doc(db, 'stockMovements', movementId))))
+        ? await Promise.all(previousOrder.stockMovementIds.map((movementId) => tx.get(tenantDoc('stockMovements', movementId, tenantId))))
         : [];
       if (sumSnap.exists()) {
         const summary = sumSnap.data() as FarmSummaries;
@@ -627,16 +664,16 @@ export async function saveOrder(order: Omit<Order, 'id'>, docId: string, userEma
           }
         }
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, stripUndefined(summary));
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       for (const movementSnap of previousMovementSnaps) {
         if (!movementSnap.exists()) continue;
         const movement = { id: movementSnap.id, ...(movementSnap.data() as Omit<StockMovement, 'id'>) };
         const reversal = buildStockMovementReversal(movement, docId, userEmail, createdAt);
-        tx.set(doc(db, 'stockMovements', reversal.id), stripUndefined(reversal.data), { merge: false });
+        tx.set(tenantDoc('stockMovements', reversal.id, tenantId), stripUndefined(withTenantId(reversal.data, tenantId)), { merge: false });
       }
       for (const movement of builtMovements.movements) {
-        tx.set(doc(db, 'stockMovements', movement.id), stripUndefined(movement.data), { merge: false });
+        tx.set(tenantDoc('stockMovements', movement.id, tenantId), stripUndefined(withTenantId(movement.data, tenantId)), { merge: false });
       }
       tx.set(ordRef, orderWithMovementIds, { merge: true });
     });
@@ -646,16 +683,17 @@ export async function saveOrder(order: Omit<Order, 'id'>, docId: string, userEma
 }
 
 export async function cancelOrder(docId: string, userEmail: string, role: UserRole) {
+  const tenantId = requireActiveTenantId();
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     const cancelledAt = new Date().toISOString();
-    const cancelled = { status: 'Cancelled' as const, notes: `[Cancelled ${cancelledAt.slice(0, 10)} by ${userEmail}]` };
-    await setDoc(doc(db, 'orders', docId), cancelled, { merge: true });
+    const cancelled = withTenantId({ status: 'Cancelled' as const, notes: `[Cancelled ${cancelledAt.slice(0, 10)} by ${userEmail}]` }, tenantId);
+    await setDoc(tenantDoc('orders', docId, tenantId), cancelled, { merge: true });
     await queueMutation('orders', docId, 'upsert', cancelled, `order:${docId}:cancel`);
     await logAudit(userEmail, role, 'update', 'orders', docId, `Queued cancellation of order ${docId}`);
     return;
   }
-  const ordRef = doc(db, 'orders', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const ordRef = tenantDoc('orders', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   await runTransaction(db, async (tx) => {
     const orderSnap = await tx.get(ordRef);
     if (!orderSnap.exists()) throw new Error('Order was not found. Refresh and try again.');
@@ -663,33 +701,38 @@ export async function cancelOrder(docId: string, userEmail: string, role: UserRo
     if (current.status === 'Cancelled') throw new Error('This order has already been cancelled.');
     const [sumSnap, ...movementSnaps] = await Promise.all([
       tx.get(sumRef),
-      ...(current.stockMovementIds ?? []).map((movementId) => tx.get(doc(db, 'stockMovements', movementId))),
+      ...(current.stockMovementIds ?? []).map((movementId) => tx.get(tenantDoc('stockMovements', movementId, tenantId))),
     ]);
     if (sumSnap.exists() && current.status !== 'Draft') {
       const summary = sumSnap.data() as FarmSummaries;
       applyOrderDelta(summary, current, -1);
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     const reversedAt = new Date().toISOString();
     movementSnaps.forEach((movementSnap) => {
       if (!movementSnap.exists()) return;
       const movement = { id: movementSnap.id, ...(movementSnap.data() as Omit<StockMovement, 'id'>) };
-      tx.set(doc(db, 'stockMovements', `${movement.id}__reversal`), stripUndefined(buildStockMovementReversal(movement, docId, userEmail, reversedAt).data), { merge: false });
+      tx.set(
+        tenantDoc('stockMovements', `${movement.id}__reversal`, tenantId),
+        stripUndefined(withTenantId(buildStockMovementReversal(movement, docId, userEmail, reversedAt).data, tenantId)),
+        { merge: false }
+      );
     });
-    tx.set(ordRef, stripUndefined({
+    tx.set(ordRef, stripUndefined(withTenantId({
       ...current,
       status: 'Cancelled',
       notes: `${current.notes ? `${current.notes} ` : ''}[Cancelled ${reversedAt.slice(0, 10)} by ${userEmail}]`,
-    }), { merge: true });
+    }, tenantId)), { merge: true });
   });
-  await queueMutation('orders', docId, 'upsert', { status: 'Cancelled' }, `order:${docId}:cancel`);
+  await queueMutation('orders', docId, 'upsert', withTenantId({ status: 'Cancelled' }, tenantId), `order:${docId}:cancel`);
   await logAudit(userEmail, role, 'update', 'orders', docId, `Cancelled order ${docId} with reversal events`);
 }
 
 export async function deleteOrder(docId: string, userEmail: string, role: UserRole) {
-  const ordRef = doc(db, 'orders', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const ordRef = tenantDoc('orders', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await deleteDoc(ordRef);
     await queueMutation('orders', docId, 'delete', undefined, `order:${docId}`);
@@ -700,21 +743,21 @@ export async function deleteOrder(docId: string, userEmail: string, role: UserRo
     const [prevSnap, sumSnap] = await Promise.all([tx.get(ordRef), tx.get(sumRef)]);
     const previous = prevSnap.exists() ? prevSnap.data() as Omit<Order, 'id'> : null;
     const movementSnaps = previous?.stockMovementIds?.length
-      ? await Promise.all(previous.stockMovementIds.map((movementId) => tx.get(doc(db, 'stockMovements', movementId))))
+      ? await Promise.all(previous.stockMovementIds.map((movementId) => tx.get(tenantDoc('stockMovements', movementId, tenantId))))
       : [];
     if (prevSnap.exists() && sumSnap.exists()) {
       const summary = sumSnap.data() as FarmSummaries;
       if (previous && previous.status !== 'Cancelled' && previous.status !== 'Draft') applyOrderDelta(summary, previous, -1);
       summary.counts.orders = Math.max(0, summary.counts.orders - 1);
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     const deletedAt = new Date().toISOString();
     movementSnaps.forEach((movementSnap) => {
       if (!movementSnap.exists()) return;
       const movement = { id: movementSnap.id, ...(movementSnap.data() as Omit<StockMovement, 'id'>) };
       const reversal = buildStockMovementReversal(movement, docId, userEmail, deletedAt);
-      tx.set(doc(db, 'stockMovements', reversal.id), stripUndefined(reversal.data), { merge: false });
+      tx.set(tenantDoc('stockMovements', reversal.id, tenantId), stripUndefined(withTenantId(reversal.data, tenantId)), { merge: false });
     });
     tx.delete(ordRef);
   });
@@ -727,10 +770,6 @@ export const getPayments = (maxRows = 100) =>
 export const getAllPayments = () =>
   fetchCollection<Payment>('payments', orderBy('paymentDate', 'desc'));
 
-/**
- * Immutable stock events for the inventory audit trail. Existing summary-based
- * stock balances remain unchanged until the migration/reconciliation phase.
- */
 export const getStockMovements = (maxRows = 200) =>
   fetchCollection<StockMovement>('stockMovements', orderBy('movementDate', 'desc'), limit(maxRows));
 export const getAllStockMovements = () =>
@@ -769,9 +808,10 @@ export async function saveFeedStockAdjustment(
     throw new Error('Feed stock adjustment unit cost cannot be negative.');
   }
 
-  const adjustmentRef = doc(db, 'feedStockAdjustments', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const cleanAdjustment = stripUndefined(adjustment);
+  const tenantId = requireActiveTenantId();
+  const adjustmentRef = tenantDoc('feedStockAdjustments', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const cleanAdjustment = stripUndefined(withTenantId(adjustment, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(adjustmentRef, cleanAdjustment, { merge: true });
   } else {
@@ -782,7 +822,7 @@ export async function saveFeedStockAdjustment(
         if (prevSnap.exists()) applyFeedStockAdjustmentDelta(summary, prevSnap.data() as Omit<FeedStockAdjustment, 'id'>, -1);
         applyFeedStockAdjustmentDelta(summary, cleanAdjustment, 1);
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, stripUndefined(summary));
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(adjustmentRef, cleanAdjustment, { merge: true });
     });
@@ -803,8 +843,10 @@ export async function saveStockMovement(
   if (!Number.isFinite(movement.unitCost) || movement.unitCost < 0) {
     throw new Error('Stock movement unit cost cannot be negative.');
   }
-  await setDoc(doc(db, 'stockMovements', docId), stripUndefined(movement), { merge: false });
-  await queueMutation('stockMovements', docId, 'upsert', stripUndefined(movement), `stock-movement:${docId}`);
+  const tenantId = requireActiveTenantId();
+  const cleanMovement = stripUndefined(withTenantId(movement, tenantId));
+  await setDoc(tenantDoc('stockMovements', docId, tenantId), cleanMovement, { merge: false });
+  await queueMutation('stockMovements', docId, 'upsert', cleanMovement, `stock-movement:${docId}`);
   await logAudit(userEmail, role, 'create', 'stockMovements', docId, `${movement.movementType}: ${movement.productName} (${movement.quantity} ${movement.unit})`);
 }
 
@@ -842,9 +884,10 @@ export async function savePayment(
   isNew: boolean,
   validationCache?: { orders: Order[]; payments: Payment[] }
 ) {
-  const payRef = doc(db, 'payments', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const cleanPayment = stripUndefined(payment);
+  const tenantId = requireActiveTenantId();
+  const payRef = tenantDoc('payments', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const cleanPayment = stripUndefined(withTenantId(payment, tenantId));
   if (!Number.isFinite(payment.amountPaid) || payment.amountPaid <= 0) {
     throw new Error('Payment amount must be greater than zero.');
   }
@@ -883,7 +926,7 @@ export async function savePayment(
         }
         applyPaymentDelta(summary, payment, 1);
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, summary);
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(payRef, cleanPayment, { merge: true });
     });
@@ -893,14 +936,15 @@ export async function savePayment(
 }
 
 export async function deletePayment(docId: string, userEmail: string, role: UserRole) {
+  const tenantId = requireActiveTenantId();
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    await deleteDoc(doc(db, 'payments', docId));
+    await deleteDoc(tenantDoc('payments', docId, tenantId));
     await queueMutation('payments', docId, 'delete', undefined, `payment:${docId}`);
     await logAudit(userEmail, role, 'delete', 'payments', docId, `Queued deletion of payment ${docId}`);
     return;
   }
-  const payRef = doc(db, 'payments', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const payRef = tenantDoc('payments', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   const deletedPayment: { value: Payment | null } = { value: null };
   await runTransaction(db, async (tx) => {
     const [paySnap, sumSnap] = await Promise.all([tx.get(payRef), tx.get(sumRef)]);
@@ -912,7 +956,7 @@ export async function deletePayment(docId: string, userEmail: string, role: User
       applyPaymentDelta(summary, payment, -1);
       summary.counts.payments = Math.max(0, summary.counts.payments - 1);
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     tx.delete(payRef);
   });
@@ -927,9 +971,10 @@ export const getExpenses = (maxRows = 200) =>
 export const getAllExpenses = () => fetchCollection<FarmExpense>('expenses', orderBy('expenseDate', 'desc'));
 
 export async function saveExpense(expense: Omit<FarmExpense, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  const expRef = doc(db, 'expenses', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
-  const cleanExp = stripUndefined(expense);
+  const tenantId = requireActiveTenantId();
+  const expRef = tenantDoc('expenses', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
+  const cleanExp = stripUndefined(withTenantId(expense, tenantId));
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await setDoc(expRef, cleanExp, { merge: true });
   } else {
@@ -961,7 +1006,7 @@ export async function saveExpense(expense: Omit<FarmExpense, 'id'>, docId: strin
           summary.batchFinancials[cleanExp.batchId].operatingExpenses += cleanExp.amount;
         }
         summary.updatedAt = new Date().toISOString();
-        tx.set(sumRef, stripUndefined(summary));
+        tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
       }
       tx.set(expRef, cleanExp, { merge: true });
     });
@@ -971,8 +1016,9 @@ export async function saveExpense(expense: Omit<FarmExpense, 'id'>, docId: strin
 }
 
 export async function deleteExpense(docId: string, userEmail: string, role: UserRole) {
-  const expRef = doc(db, 'expenses', docId);
-  const sumRef = doc(db, 'summaries', 'farmTotals');
+  const tenantId = requireActiveTenantId();
+  const expRef = tenantDoc('expenses', docId, tenantId);
+  const sumRef = tenantDoc('summaries', 'farmTotals', tenantId);
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     await deleteDoc(expRef);
     await queueMutation('expenses', docId, 'delete', undefined, `expense:${docId}`);
@@ -990,7 +1036,7 @@ export async function deleteExpense(docId: string, userEmail: string, role: User
         summary.batchFinancials[prev.batchId].operatingExpenses -= prev.amount;
       }
       summary.updatedAt = new Date().toISOString();
-      tx.set(sumRef, stripUndefined(summary));
+      tx.set(sumRef, stripUndefined(withTenantId(summary, tenantId)));
     }
     tx.delete(expRef);
   });
@@ -1001,8 +1047,10 @@ export async function deleteExpense(docId: string, userEmail: string, role: User
 export const getStaff = () => fetchCollection<StaffMember>('staff', orderBy('staffId', 'asc'));
 
 export async function saveStaff(member: Omit<StaffMember, 'id'>, docId: string, userEmail: string, role: UserRole, isNew: boolean) {
-  await setDoc(doc(db, 'staff', docId), stripUndefined(member), { merge: true });
-  await queueMutation('staff', docId, 'upsert', stripUndefined(member), `staff:${docId}`);
+  const tenantId = requireActiveTenantId();
+  const cleanMember = stripUndefined(withTenantId(member, tenantId));
+  await setDoc(tenantDoc('staff', docId, tenantId), cleanMember, { merge: true });
+  await queueMutation('staff', docId, 'upsert', cleanMember, `staff:${docId}`);
   await logAudit(userEmail, role, isNew ? 'create' : 'update', 'staff', docId, `${member.surname} ${member.firstName}`);
 }
 
@@ -1010,7 +1058,8 @@ export async function deleteStaffMember(member: StaffMember, userEmail: string, 
   if (member.authUid) {
     throw new Error('This staff profile is linked to a login account. Deactivate the login and retain the HR profile so access and audit history stay connected.');
   }
-  await deleteDoc(doc(db, 'staff', member.id));
+  const tenantId = requireActiveTenantId();
+  await deleteDoc(tenantDoc('staff', member.id, tenantId));
   await queueMutation('staff', member.id, 'delete', undefined, `staff:${member.id}`);
   await logAudit(userEmail, role, 'delete', 'staff', member.id, `Deleted unlinked staff profile ${member.surname} ${member.firstName}`);
 }
@@ -1024,36 +1073,39 @@ export interface AuditLogEntry {
   entity: string;
   entityId: string;
   summary: string;
+  tenantId?: string;
 }
-
-import type { PermissionMap, PositionTemplate } from '../types/permissions';
 
 export async function approveDailyRecord(
   docId: string,
   approverEmail: string,
   approverRole: UserRole
 ) {
-  const recRef = doc(db, 'dailyRecords', docId);
+  const tenantId = requireActiveTenantId();
+  const recRef = tenantDoc('dailyRecords', docId, tenantId);
   await setDoc(
     recRef,
-    {
-      approvalStatus: 'approved',
-      approvedBy: approverEmail,
-      approvedAt: new Date().toISOString(),
-    },
+    withTenantId(
+      {
+        approvalStatus: 'approved',
+        approvedBy: approverEmail,
+        approvedAt: new Date().toISOString(),
+      },
+      tenantId
+    ),
     { merge: true }
   );
   await logAudit(approverEmail, approverRole, 'update', 'dailyRecords', docId, `Approved production record ${docId}`);
 }
 
 export async function getUserPermissions(uid: string): Promise<PermissionMap> {
-  const snap = await getDoc(doc(db, 'users', uid));
+  const snap = await getDoc(tenantDoc('members', uid));
   if (!snap.exists()) return {};
   return (snap.data() as { permissions?: PermissionMap }).permissions ?? {};
 }
 
 export async function getUserAccountDetails(uid: string): Promise<{ permissions: PermissionMap; active: boolean | null; role?: UserRole; lastSeenAt?: unknown }> {
-  const snap = await getDoc(doc(db, 'users', uid));
+  const snap = await getDoc(tenantDoc('members', uid));
   if (!snap.exists()) return { permissions: {}, active: null };
   const data = snap.data() as { permissions?: PermissionMap; active?: boolean; role?: UserRole; lastSeenAt?: unknown };
   return { permissions: data.permissions ?? {}, active: data.active !== false, role: data.role, lastSeenAt: data.lastSeenAt };
@@ -1066,8 +1118,9 @@ export async function saveUserPermissions(
   adminRole: UserRole,
   targetLabel: string
 ) {
-  await setDoc(doc(db, 'users', uid), { permissions }, { merge: true });
-  await logAudit(adminEmail, adminRole, 'update', 'users', uid, `Updated granular permissions for ${targetLabel}`);
+  const tenantId = requireActiveTenantId();
+  await setDoc(tenantDoc('members', uid, tenantId), withTenantId({ permissions: compactPermissions(permissions) }, tenantId), { merge: true });
+  await logAudit(adminEmail, adminRole, 'update', 'members', uid, `Updated granular permissions for ${targetLabel}`);
 }
 
 export async function savePositionTemplates(
@@ -1075,7 +1128,8 @@ export async function savePositionTemplates(
   adminEmail: string,
   adminRole: UserRole
 ) {
-  await setDoc(doc(db, 'lookups', 'positionTemplates'), { items: templates }, { merge: true });
+  const tenantId = requireActiveTenantId();
+  await setDoc(tenantDoc('lookups', 'positionTemplates', tenantId), withTenantId({ items: templates }, tenantId), { merge: true });
   await logAudit(adminEmail, adminRole, 'update', 'lookups', 'positionTemplates', 'Updated position permission templates');
 }
 
@@ -1084,7 +1138,8 @@ export async function saveCustomPositions(
   adminEmail: string,
   adminRole: UserRole
 ) {
-  await setDoc(doc(db, 'lookups', 'customPositions'), { items: positions }, { merge: true });
+  const tenantId = requireActiveTenantId();
+  await setDoc(tenantDoc('lookups', 'customPositions', tenantId), withTenantId({ items: positions }, tenantId), { merge: true });
   await logAudit(adminEmail, adminRole, 'update', 'lookups', 'customPositions', 'Updated configurable staff positions');
 }
 

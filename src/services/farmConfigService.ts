@@ -1,5 +1,4 @@
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { setDoc } from 'firebase/firestore';
 import type { LookupItem, UserRole } from '../types/farm';
 import type {
   ConfigItem,
@@ -10,6 +9,7 @@ import type {
   GeneralSettings,
 } from '../types/farmConfig';
 import { getDocumentCacheFirst, logAudit } from './firestoreService';
+import { tenantDoc, withTenantId } from './tenantPaths';
 
 export const DEFAULT_FARM_INFO: FarmInfo = {
   farmName: 'Farm Book Ng',
@@ -36,7 +36,7 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   enableOfflineSyncBadge: true,
 };
 
-function makeDefaultSections(lookups: Record<string, LookupItem[]>): Record<ConfigSectionKey, ConfigItem[]> {
+export function makeDefaultSections(lookups: Record<string, LookupItem[]>): Record<ConfigSectionKey, ConfigItem[]> {
   const now = new Date().toISOString();
   const toItems = (names: string[], prefix: string): ConfigItem[] =>
     names.map((name, i) => ({
@@ -101,7 +101,7 @@ function makeDefaultSections(lookups: Record<string, LookupItem[]>): Record<Conf
   };
 }
 
-function makeDefaultStructure(lookups: Record<string, LookupItem[]>): FarmUnit[] {
+export function makeDefaultStructure(lookups: Record<string, LookupItem[]>): FarmUnit[] {
   const now = new Date().toISOString();
   const units: FarmUnit[] = [
     {
@@ -184,12 +184,12 @@ function makeDefaultStructure(lookups: Record<string, LookupItem[]>): FarmUnit[]
   return units;
 }
 
-export async function getFarmConfigBundle(lookups: Record<string, LookupItem[]>): Promise<FarmConfigBundle> {
+export async function getFarmConfigBundle(lookups: Record<string, LookupItem[]>, explicitTenantId?: string): Promise<FarmConfigBundle> {
   const [infoSnap, settingsSnap, structSnap, secSnap] = await Promise.all([
-    getDocumentCacheFirst<FarmInfo>(doc(db, 'farmConfig', 'info')),
-    getDocumentCacheFirst<GeneralSettings>(doc(db, 'farmConfig', 'settings')),
-    getDocumentCacheFirst<{ items?: FarmUnit[] }>(doc(db, 'farmConfig', 'structure')),
-    getDocumentCacheFirst<Partial<Record<ConfigSectionKey, ConfigItem[]>>>(doc(db, 'farmConfig', 'sections')),
+    getDocumentCacheFirst<FarmInfo>(tenantDoc('farmConfig', 'info', explicitTenantId)),
+    getDocumentCacheFirst<GeneralSettings>(tenantDoc('farmConfig', 'settings', explicitTenantId)),
+    getDocumentCacheFirst<{ items?: FarmUnit[] }>(tenantDoc('farmConfig', 'structure', explicitTenantId)),
+    getDocumentCacheFirst<Partial<Record<ConfigSectionKey, ConfigItem[]>>>(tenantDoc('farmConfig', 'sections', explicitTenantId)),
   ]);
 
   const defaultsSections = makeDefaultSections(lookups);
@@ -205,17 +205,29 @@ export async function getFarmConfigBundle(lookups: Record<string, LookupItem[]>)
 }
 
 export async function saveFarmInfo(info: FarmInfo, adminEmail: string, role: UserRole) {
-  await setDoc(doc(db, 'farmConfig', 'info'), { ...info, updatedAt: new Date().toISOString() }, { merge: true });
+  await setDoc(
+    tenantDoc('farmConfig', 'info'),
+    withTenantId({ ...info, updatedAt: new Date().toISOString() }),
+    { merge: true }
+  );
   await logAudit(adminEmail, role, 'update', 'farmConfig', 'info', `Updated Farm Info (${info.farmName})`);
 }
 
 export async function saveGeneralSettings(settings: GeneralSettings, adminEmail: string, role: UserRole) {
-  await setDoc(doc(db, 'farmConfig', 'settings'), { ...settings, updatedAt: new Date().toISOString() }, { merge: true });
+  await setDoc(
+    tenantDoc('farmConfig', 'settings'),
+    withTenantId({ ...settings, updatedAt: new Date().toISOString() }),
+    { merge: true }
+  );
   await logAudit(adminEmail, role, 'update', 'farmConfig', 'settings', 'Updated General Farm Settings');
 }
 
 export async function saveFarmStructure(items: FarmUnit[], adminEmail: string, role: UserRole, summaryNote: string) {
-  await setDoc(doc(db, 'farmConfig', 'structure'), { items, updatedAt: new Date().toISOString() }, { merge: true });
+  await setDoc(
+    tenantDoc('farmConfig', 'structure'),
+    withTenantId({ items, updatedAt: new Date().toISOString() }),
+    { merge: true }
+  );
   await logAudit(adminEmail, role, 'update', 'farmConfig', 'structure', summaryNote);
 }
 
@@ -225,6 +237,10 @@ export async function saveConfigSection(
   adminEmail: string,
   role: UserRole
 ) {
-  await setDoc(doc(db, 'farmConfig', 'sections'), { [sectionKey]: items }, { merge: true });
+  await setDoc(
+    tenantDoc('farmConfig', 'sections'),
+    withTenantId({ [sectionKey]: items }),
+    { merge: true }
+  );
   await logAudit(adminEmail, role, 'update', 'farmConfig', `sections.${sectionKey}`, `Updated ${sectionKey} (${items.length} items)`);
 }

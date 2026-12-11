@@ -1,5 +1,4 @@
-import { collection, deleteDoc, doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { deleteDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import {
   createIdempotencyKey,
   createOperation,
@@ -9,6 +8,13 @@ import {
   type SyncOperationKind,
   type SyncVersion,
 } from './offlineSync';
+import {
+  getActiveTenantId,
+  requireActiveTenantId,
+  tenantCollection,
+  tenantDoc,
+  withTenantId,
+} from './tenantPaths';
 
 type OutboxStatus = 'pending' | 'uploaded';
 interface StoredOperation<T extends Record<string, unknown> = Record<string, unknown>> {
@@ -22,7 +28,7 @@ const DB_NAME = 'farmbook-outbox';
 const DB_VERSION = 1;
 const STORE = 'operations';
 let onlineListenerInstalled = false;
-let operationListenerStarted = false;
+let activeSyncTenantId: string | null = null;
 let stopOperationListener: (() => void) | null = null;
 let flushPromise: Promise<void> | null = null;
 let retryTimer: number | null = null;
@@ -50,9 +56,6 @@ async function putStored(value: StoredOperation): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction(STORE, 'readwrite');
       transaction.objectStore(STORE).put(value);
-      // A request's success event fires before its transaction is committed.
-      // Waiting for transaction completion prevents the UI from reporting a
-      // successful upload while the local pending status is still unchanged.
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('Unable to store offline operation.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Offline operation storage was aborted.'));
@@ -101,18 +104,24 @@ export function subscribeToOutboxStatus(listener: () => void): () => void {
   return () => statusListeners.delete(listener);
 }
 
-export async function getPendingOutboxCount(): Promise<number> {
+export async function getPendingOutboxCount(explicitTenantId?: string | null): Promise<number> {
+  const tenantId = explicitTenantId ?? getActiveTenantId();
+  if (!tenantId) return 0;
   try {
-    return (await allStored()).filter((entry) => entry.status === 'pending').length;
+    return (await allStored()).filter(
+      (entry) => entry.status === 'pending' && entry.operation.tenantId === tenantId
+    ).length;
   } catch {
     return 0;
   }
 }
 
-export async function getPendingOutboxError(): Promise<string | null> {
+export async function getPendingOutboxError(explicitTenantId?: string | null): Promise<string | null> {
+  const tenantId = explicitTenantId ?? getActiveTenantId();
+  if (!tenantId) return null;
   try {
     const failed = (await allStored())
-      .filter((entry) => entry.status === 'pending' && entry.lastError)
+      .filter((entry) => entry.status === 'pending' && entry.operation.tenantId === tenantId && entry.lastError)
       .sort((a, b) => (b.lastAttemptAt ?? '').localeCompare(a.lastAttemptAt ?? ''));
     return failed[0]?.lastError ?? null;
   } catch {
@@ -123,10 +132,15 @@ export async function getPendingOutboxError(): Promise<string | null> {
 export async function enqueueOutboxOperation<T extends Record<string, unknown>>(
   input: Omit<SyncOperation<T>, 'operationId' | 'version' | 'createdAt' | 'schemaVersion'> & { version?: SyncVersion },
 ): Promise<SyncOperation<T>> {
-  const operation = createOperation(input);
+  const tenantId = requireActiveTenantId(input.tenantId);
+  const operation = createOperation({
+    ...input,
+    tenantId,
+    payload: input.payload ? withTenantId(input.payload, tenantId) : undefined,
+  });
   await putStored({ operation, status: 'pending' });
   notifyStatusChanged();
-  void flushOutbox();
+  void flushOutbox(tenantId);
   return operation;
 }
 
@@ -138,52 +152,70 @@ export async function queueMutation<T extends Record<string, unknown>>(
   businessKey: string,
   baseVersion?: SyncVersion,
 ): Promise<SyncOperation<T>> {
+  const tenantId = requireActiveTenantId();
   return enqueueOutboxOperation({
+    tenantId,
     entity,
     recordId,
     kind,
     payload,
-    idempotencyKey: createIdempotencyKey(entity, businessKey),
+    idempotencyKey: createIdempotencyKey(entity, `${tenantId}:${businessKey}`),
     baseVersion,
   } as Omit<SyncOperation<T>, 'operationId' | 'version' | 'createdAt' | 'schemaVersion'> & { version?: SyncVersion });
 }
 
-async function upload(entry: StoredOperation): Promise<void> {
-  const firestoreOperation = withoutUndefined(entry.operation) as SyncOperation;
-  await setDoc(doc(db, 'syncOperations', entry.operation.operationId), firestoreOperation, { merge: false });
+async function upload(entry: StoredOperation, tenantId: string): Promise<void> {
+  if (entry.operation.tenantId !== tenantId) return;
+  const firestoreOperation = withoutUndefined({
+    ...entry.operation,
+    tenantId,
+    payload: entry.operation.payload ? withTenantId(entry.operation.payload, tenantId) : undefined,
+  }) as SyncOperation;
+  await setDoc(tenantDoc('syncOperations', entry.operation.operationId, tenantId), firestoreOperation, { merge: false });
   await putStored({ ...entry, status: 'uploaded', lastAttemptAt: new Date().toISOString(), lastError: undefined });
 }
 
-const remoteResolver = new ConflictResolver<Record<string, unknown>>();
-
-async function projectWinner(operation: SyncOperation): Promise<void> {
-  const target = doc(db, operation.entity, operation.recordId);
+async function projectWinner(operation: SyncOperation, tenantId: string): Promise<void> {
+  if (operation.tenantId !== tenantId) return;
+  const target = tenantDoc(operation.entity, operation.recordId, tenantId);
   if (operation.kind === 'delete') await deleteDoc(target);
-  else await setDoc(target, operation.payload ?? {}, { merge: true });
+  else await setDoc(target, withTenantId(operation.payload ?? {}, tenantId), { merge: true });
 }
 
-function startRemoteOperationListener(): void {
-  if (operationListenerStarted || typeof window === 'undefined') return;
-  operationListenerStarted = true;
-  stopOperationListener = onSnapshot(collection(db, 'syncOperations'), (snapshot) => {
+function startRemoteOperationListener(tenantId: string): void {
+  if (activeSyncTenantId === tenantId && stopOperationListener) return;
+  if (stopOperationListener) {
+    stopOperationListener();
+    stopOperationListener = null;
+  }
+  if (typeof window === 'undefined') return;
+  activeSyncTenantId = tenantId;
+  const remoteResolver = new ConflictResolver<Record<string, unknown>>();
+  stopOperationListener = onSnapshot(tenantCollection('syncOperations', tenantId), (snapshot) => {
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'removed') return;
       const operation = change.doc.data() as SyncOperation;
+      if (operation.tenantId && operation.tenantId !== tenantId) return;
       const result = remoteResolver.apply(operation);
       if (!result.conflict) return;
       const conflictId = `${result.conflict.winner.operationId}:${result.conflict.loser.operationId}`;
-      void setDoc(doc(db, 'syncConflicts', conflictId), {
-        conflictId,
-        entity: result.conflict.entity,
-        recordId: result.conflict.recordId,
-        reason: result.conflict.reason,
-        winner: result.conflict.winner,
-        loser: result.conflict.loser,
-        detectedAt: new Date().toISOString(),
-      }, { merge: true }).catch(() => {
+      void setDoc(
+        tenantDoc('syncConflicts', conflictId, tenantId),
+        {
+          conflictId,
+          tenantId,
+          entity: result.conflict.entity,
+          recordId: result.conflict.recordId,
+          reason: result.conflict.reason,
+          winner: result.conflict.winner,
+          loser: result.conflict.loser,
+          detectedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(() => {
         // The first detector may create the record; later non-admin retries are harmless.
       });
-      void projectWinner(result.conflict.winner).catch(() => {
+      void projectWinner(result.conflict.winner, tenantId).catch(() => {
         // A device may read an operation without having permission to project it.
       });
     });
@@ -192,14 +224,19 @@ function startRemoteOperationListener(): void {
   });
 }
 
-export async function flushOutbox(): Promise<void> {
+export async function flushOutbox(explicitTenantId?: string | null): Promise<void> {
+  const tenantId = explicitTenantId ?? getActiveTenantId();
+  if (!tenantId) return;
   if (flushPromise) return flushPromise;
   flushPromise = (async () => {
     try {
-      const entries = (await allStored()).filter((entry) => entry.status === 'pending');
+      const entries = (await allStored()).filter(
+        (entry) => entry.status === 'pending' && entry.operation.tenantId === tenantId
+      );
       for (const entry of entries) {
+        if (getActiveTenantId() && getActiveTenantId() !== tenantId) break;
         try {
-          await upload(entry);
+          await upload(entry, tenantId);
         } catch (error) {
           await putStored({ ...entry, lastAttemptAt: new Date().toISOString(), lastError: error instanceof Error ? error.message : String(error) });
         }
@@ -212,20 +249,27 @@ export async function flushOutbox(): Promise<void> {
   return flushPromise;
 }
 
-export function startOutboxSync(): () => void {
+export function startOutboxSync(tenantId?: string): () => void {
   if (typeof window === 'undefined') return () => {};
+  const resolvedTenantId = tenantId ?? getActiveTenantId();
+  if (!resolvedTenantId) return () => {};
+
   if (!onlineListenerInstalled) {
     window.addEventListener('online', () => { void flushOutbox(); });
     onlineListenerInstalled = true;
   }
-  if (retryTimer === null) {
-    // Connectivity can recover without a new browser "online" event.
-    retryTimer = window.setInterval(() => {
-      if (navigator.onLine) void flushOutbox();
-    }, 15000);
+  if (retryTimer !== null) {
+    window.clearInterval(retryTimer);
+    retryTimer = null;
   }
-  startRemoteOperationListener();
-  void flushOutbox();
+  retryTimer = window.setInterval(() => {
+    if (navigator.onLine) void flushOutbox(resolvedTenantId);
+  }, 15000);
+
+  startRemoteOperationListener(resolvedTenantId);
+  void flushOutbox(resolvedTenantId);
+  notifyStatusChanged();
+
   return () => {
     if (retryTimer !== null) {
       window.clearInterval(retryTimer);
@@ -234,7 +278,10 @@ export function startOutboxSync(): () => void {
     if (stopOperationListener) {
       stopOperationListener();
       stopOperationListener = null;
-      operationListenerStarted = false;
     }
+    if (activeSyncTenantId === resolvedTenantId) {
+      activeSyncTenantId = null;
+    }
+    notifyStatusChanged();
   };
 }

@@ -4,6 +4,11 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  server: {
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -14,8 +19,8 @@ export default defineConfig({
         name: 'Farm Book Ng',
         short_name: 'Farm Book Ng',
         description: 'Poultry Layer Farm Management, Production & POS System',
-        theme_color: '#15803d',
-        background_color: '#f8fafc',
+        theme_color: '#0B1117',
+        background_color: '#0B1117',
         display: 'standalone',
         icons: [
           {

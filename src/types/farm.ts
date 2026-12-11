@@ -2,8 +2,77 @@ import type { PermissionMap } from './permissions';
 
 export type UserRole = 'owner' | 'admin' | 'manager' | 'staff' | 'accountant';
 
+export interface TenantFarm {
+  tenantId: string;
+  farmName: string;
+  farmCode: string;
+  ownerUid: string;
+  status: 'active' | 'suspended';
+  schemaVersion: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface FarmMembership {
+  uid: string;
+  tenantId: string;
+  email: string;
+  username?: string;
+  staffId?: number | null;
+  staffProfileId?: string;
+  displayName: string;
+  role: UserRole;
+  active: boolean;
+  inviteStatus?: 'pending' | 'accepted' | 'revoked';
+  emailChangeRequest?: { requestedEmail: string; requestedBy: string; requestedAt?: unknown };
+  permissions?: PermissionMap;
+  assignedUnitIds?: string[];
+  authorizedUnits?: string[];
+  hasAllUnitsAccess?: boolean;
+  invitedAt?: unknown;
+  acceptedAt?: unknown;
+  lastSeenAt?: unknown;
+  roleUpdatedAt?: unknown;
+  createdAt?: string;
+  farmName?: string;
+  farmCode?: string;
+  farmStatus?: 'active' | 'suspended';
+}
+
+export interface FarmInvite {
+  id: string;
+  tenantId: string;
+  farmName: string;
+  email: string;
+  username?: string;
+  staffId?: number | null;
+  staffProfileId?: string;
+  displayName: string;
+  role: UserRole;
+  permissions: PermissionMap;
+  assignedUnitIds: string[];
+  authorizedUnits: string[];
+  hasAllUnitsAccess: boolean;
+  status: 'pending' | 'accepted' | 'revoked';
+  invitedByEmail: string;
+  invitedAt?: unknown;
+  acceptedAt?: unknown;
+}
+
+export interface GlobalUserIdentity {
+  uid: string;
+  email: string;
+  displayName?: string;
+  username?: string;
+  defaultTenantId?: string;
+  emailChangeRequest?: { requestedEmail: string; requestedBy: string; requestedAt?: unknown };
+  lastSeenAt?: unknown;
+  createdAt?: string;
+}
+
 export interface UserProfile {
   uid: string;
+  tenantId: string;
   email: string;
   lastSeenAt?: unknown;
   username?: string;

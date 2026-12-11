@@ -1,13 +1,15 @@
 import { userFriendlyError } from '../utils/userFriendlyError';
 import React, { useState } from 'react';
-import { Egg, Lock, Mail } from 'lucide-react';
+import { Egg, Lock, Mail, User } from 'lucide-react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useAuth } from '../contexts/AuthContext';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { auth } from '../lib/firebase';
 
 export function LoginPage() {
   const { signIn, signUp } = useAuth();
   const [isSignUp, setIsSignUp] = useState(false);
+  const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -21,7 +23,7 @@ export function LoginPage() {
     setBusy(true);
     try {
       if (isSignUp) {
-        await signUp(email.trim(), password);
+        await signUp(email.trim(), password, displayName.trim());
       } else {
         await signIn(email.trim(), password);
       }
@@ -52,80 +54,110 @@ export function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-900 via-emerald-800 to-slate-900 p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-8 space-y-6">
-        <div className="text-center space-y-2">
-          <div className="inline-flex p-3 rounded-xl bg-emerald-100 text-emerald-700">
-            <Egg className="w-8 h-8" />
+    <div className="relative flex min-h-screen items-center justify-center bg-gradient-to-br from-emerald-950 via-[#091F18] to-slate-950 p-4 dark:from-[#070C12] dark:via-[#0B161C] dark:to-[#091118]">
+      <div className="absolute right-4 top-4">
+        <ThemeToggle variant="pill" inverse />
+      </div>
+
+      <div className="w-full max-w-md space-y-6 rounded-2xl border border-slate-200 bg-white p-7 shadow-2xl dark:border-slate-800 dark:bg-[#121B25] sm:p-8">
+        <div className="space-y-2 text-center">
+          <div className="inline-flex rounded-xl bg-emerald-100 p-3 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
+            <Egg className="h-8 w-8" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">Farm Book Ng</h1>
-          <p className="text-sm text-slate-500">Sign in to manage poultry operations, inventory & sales</p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Farm Book Ng</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {isSignUp
+              ? 'Create your account to register a poultry farm or accept a farm invitation'
+              : 'Sign in to manage poultry operations, inventory & sales'}
+          </p>
         </div>
 
-        {error && (
-          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
-            {error}
+        {error && <div className="erp-banner-error">{error}</div>}
+        {message && (
+          <div role="status" className="erp-banner-success">
+            {message}
           </div>
         )}
-        {message && <div role="status" className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">{message}</div>}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {isSignUp && (
+            <div>
+              <label className="erp-label text-xs font-semibold">Your Name</label>
+              <div className="relative">
+                <User className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  required
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Full name"
+                  className="erp-input pl-10"
+                />
+              </div>
+            </div>
+          )}
+
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
+            <label className="erp-label text-xs font-semibold">
               {isSignUp ? 'Email Address' : 'Username or Email'}
             </label>
             <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type={isSignUp ? 'email' : 'text'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={isSignUp ? 'manager@farmbookng.com' : 'username or email'}
-                className="w-full pl-10 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 outline-none"
+                placeholder={isSignUp ? 'owner@yourfarm.com' : 'username or email'}
+                className="erp-input pl-10"
               />
             </div>
           </div>
 
-          {!isSignUp && <div className="-mt-2 text-right">
-            <button type="button" disabled={busy} onClick={() => void handleForgotPassword()} className="text-sm font-medium text-emerald-700 hover:underline disabled:opacity-60">
-              Forgot password?
-            </button>
-          </div>}
+          {!isSignUp && (
+            <div className="-mt-2 text-right">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleForgotPassword()}
+                className="text-xs font-semibold text-emerald-700 hover:underline disabled:opacity-60 dark:text-emerald-400"
+              >
+                Forgot password?
+              </button>
+            </div>
+          )}
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Password</label>
+            <label className="erp-label text-xs font-semibold">Password</label>
             <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+              <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="password"
                 required
+                minLength={isSignUp ? 6 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 outline-none"
+                className="erp-input pl-10"
               />
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full py-2.5 px-4 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-semibold rounded-lg transition shadow-sm"
-          >
-            {busy ? (isSignUp ? 'Creating account...' : 'Signing in...') : isSignUp ? 'Create Account' : 'Sign In'}
+          <button type="submit" disabled={busy} className="erp-btn-primary min-h-9 w-full sm:min-h-10">
+            {busy ? (isSignUp ? 'Creating account…' : 'Signing in…') : isSignUp ? 'Register Account' : 'Sign In'}
           </button>
         </form>
 
-        <div className="text-center text-sm text-slate-500">
-          {isSignUp ? 'Already have an account?' : 'First time setting up?'}{' '}
+        <div className="text-center text-sm text-slate-500 dark:text-slate-400">
+          {isSignUp ? 'Already have an account?' : 'Registering a new farm?'}{' '}
           <button
             type="button"
             onClick={() => {
               setIsSignUp(!isSignUp);
               setError('');
+              setMessage('');
             }}
-            className="text-emerald-700 font-semibold hover:underline"
+            className="font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
           >
             {isSignUp ? 'Sign In' : 'Create Account'}
           </button>

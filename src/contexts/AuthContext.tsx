@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onIdTokenChanged,
@@ -6,26 +6,48 @@ import {
   sendEmailVerification,
   signInWithEmailAndPassword,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import { deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, authPersistenceReady, db } from '../lib/firebase';
-import type { UserProfile, UserRole } from '../types/farm';
+import {
+  acceptPendingFarmInvite,
+  createFarmWithOwner,
+  fetchPendingInvitesForEmail,
+  fetchUserFarmMemberships,
+  type RegisterFarmInput,
+} from '../services/tenantService';
+import {
+  buildActiveTenantStorageKey,
+  setActiveTenantContext,
+  tenantDoc,
+} from '../services/tenantPaths';
+import type { FarmInvite, FarmMembership, UserProfile, UserRole } from '../types/farm';
 import { ALL_PERMISSIONS_TRUE, type PermissionKey, type PermissionMap } from '../types/permissions';
 import { isUnitInScope } from '../utils/assignmentScope';
-
-const OWNER_EMAIL = 'adebowaleabdulwasiu.00@gmail.com';
 
 interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
+  activeTenantId: string | null;
+  activeFarm: FarmMembership | null;
+  memberships: FarmMembership[];
+  pendingInvites: FarmInvite[];
+  needsFarmOnboarding: boolean;
+  needsFarmSelection: boolean;
+  deactivatedOnly: boolean;
   loading: boolean;
   signingIn: boolean;
   isOnline: boolean;
   signIn: (identifier: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string, displayName?: string) => Promise<void>;
   sendVerificationEmail: () => Promise<void>;
   refreshEmailVerification: () => Promise<boolean>;
+  refreshMemberships: (preferredTenantId?: string | null) => Promise<void>;
+  selectFarm: (tenantId: string) => void;
+  createFarm: (input: RegisterFarmInput) => Promise<string>;
+  acceptInvite: (invite: FarmInvite) => Promise<string>;
   logout: () => Promise<void>;
   hasRole: (roles: UserRole[]) => boolean;
   hasPerm: (perm: PermissionKey) => boolean;
@@ -35,14 +57,49 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isMembershipActive(m: FarmMembership): boolean {
+  return m.active !== false && m.inviteStatus !== 'revoked' && m.farmStatus !== 'suspended';
+}
+
+function buildProfileFromMembership(fbUser: User, membership: FarmMembership): UserProfile {
+  const resolvedRole: UserRole = membership.role || 'staff';
+  const fullAccess = resolvedRole === 'owner' || resolvedRole === 'admin';
+  const permissions: PermissionMap = fullAccess
+    ? { ...ALL_PERMISSIONS_TRUE }
+    : (membership.permissions ?? {});
+  const hasAllUnitsAccess = fullAccess || Boolean(membership.hasAllUnitsAccess);
+  return {
+    uid: fbUser.uid,
+    tenantId: membership.tenantId,
+    email: fbUser.email || membership.email || '',
+    lastSeenAt: membership.lastSeenAt,
+    username: membership.username,
+    staffId: membership.staffId ?? null,
+    staffProfileId: membership.staffProfileId,
+    displayName: membership.displayName || fbUser.displayName || fbUser.email || 'Farm User',
+    role: resolvedRole,
+    active: membership.active ?? true,
+    inviteStatus: membership.inviteStatus,
+    emailChangeRequest: membership.emailChangeRequest,
+    permissions,
+    assignedUnitIds: membership.assignedUnitIds ?? [],
+    authorizedUnits: hasAllUnitsAccess ? ['*'] : (membership.authorizedUnits ?? []),
+    hasAllUnitsAccess,
+  };
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
+  const [memberships, setMemberships] = useState<FarmMembership[]>([]);
+  const [pendingInvites, setPendingInvites] = useState<FarmInvite[]>([]);
+  const [deactivatedOnly, setDeactivatedOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const [, setAuthRefresh] = useState(0);
   const signInValidationInProgress = useRef(false);
+  const syncGenerationRef = useRef(0);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -55,139 +112,188 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const applyResolvedMembership = useCallback((fbUser: User, membership: FarmMembership | null) => {
+    if (!membership) {
+      setActiveTenantContext(null);
+      setActiveTenantId(null);
+      setProfile(null);
+      return;
+    }
+    setActiveTenantContext(membership.tenantId);
+    setActiveTenantId(membership.tenantId);
+    try {
+      localStorage.setItem(buildActiveTenantStorageKey(fbUser.uid), membership.tenantId);
+    } catch {
+      // Ignore storage quota errors
+    }
+    setProfile(buildProfileFromMembership(fbUser, membership));
+  }, []);
+
+  const syncUserSessionState = useCallback(
+    async (fbUser: User, preferredTenantId?: string | null) => {
+      const gen = ++syncGenerationRef.current;
+      const rawMemberships = await fetchUserFarmMemberships(fbUser.uid);
+      if (gen !== syncGenerationRef.current) return;
+
+      const emailLower = (fbUser.email || '').trim().toLowerCase();
+
+      // Reconcile verified email invites & pending admin-requested email changes on memberships
+      for (const m of rawMemberships) {
+        if (fbUser.emailVerified && m.inviteStatus === 'pending' && m.active !== false) {
+          const acceptedAt = serverTimestamp();
+          await setDoc(
+            tenantDoc('members', fbUser.uid, m.tenantId),
+            { inviteStatus: 'accepted', acceptedAt, tenantId: m.tenantId },
+            { merge: true }
+          ).catch(() => {});
+          const staffProfileId = m.staffProfileId || (typeof m.staffId === 'number' ? String(m.staffId) : '');
+          if (staffProfileId) {
+            await setDoc(
+              tenantDoc('staff', staffProfileId, m.tenantId),
+              { inviteStatus: 'accepted', acceptedAt, tenantId: m.tenantId },
+              { merge: true }
+            ).catch(() => {});
+          }
+          m.inviteStatus = 'accepted';
+        }
+
+        if (
+          fbUser.emailVerified &&
+          emailLower &&
+          m.emailChangeRequest?.requestedEmail?.toLowerCase() === emailLower
+        ) {
+          try {
+            await updateDoc(tenantDoc('members', fbUser.uid, m.tenantId), {
+              email: emailLower,
+              emailChangeRequest: deleteField(),
+              tenantId: m.tenantId,
+            });
+            const staffProfileId = m.staffProfileId || (typeof m.staffId === 'number' ? String(m.staffId) : '');
+            if (staffProfileId) {
+              await updateDoc(tenantDoc('staff', staffProfileId, m.tenantId), {
+                email: emailLower,
+                emailChangeRequest: deleteField(),
+                tenantId: m.tenantId,
+              });
+            }
+            if (m.username) {
+              await updateDoc(doc(db, 'usernames', m.username.toLowerCase()), {
+                email: emailLower,
+              }).catch(() => {});
+            }
+            await setDoc(
+              doc(db, 'users', fbUser.uid),
+              { email: emailLower, emailChangeRequest: deleteField() },
+              { merge: true }
+            ).catch(() => {});
+            m.email = emailLower;
+            delete m.emailChangeRequest;
+          } catch (error) {
+            console.warn('[Auth] Email verified; Farm Book login details will sync on the next sign-in.', error);
+          }
+        }
+      }
+
+      const activeList = rawMemberships.filter(isMembershipActive);
+      const invites = fbUser.emailVerified && emailLower ? await fetchPendingInvitesForEmail(emailLower) : [];
+      if (gen !== syncGenerationRef.current) return;
+
+      if (fbUser.emailVerified && emailLower) {
+        await setDoc(
+          doc(db, 'users', fbUser.uid),
+          {
+            uid: fbUser.uid,
+            email: emailLower,
+            displayName: fbUser.displayName || activeList[0]?.displayName || emailLower,
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      setMemberships(rawMemberships);
+      setPendingInvites(invites);
+      setDeactivatedOnly(rawMemberships.length > 0 && activeList.length === 0 && invites.length === 0);
+
+      if (!fbUser.emailVerified || activeList.length === 0) {
+        applyResolvedMembership(fbUser, null);
+        return;
+      }
+
+      let storedTenantId: string | null = null;
+      try {
+        storedTenantId = localStorage.getItem(buildActiveTenantStorageKey(fbUser.uid));
+      } catch {
+        storedTenantId = null;
+      }
+
+      const candidateId = preferredTenantId || storedTenantId;
+      const matched = candidateId ? activeList.find((m) => m.tenantId === candidateId) : undefined;
+      if (matched) {
+        applyResolvedMembership(fbUser, matched);
+      } else if (activeList.length === 1 && invites.length === 0) {
+        applyResolvedMembership(fbUser, activeList[0]);
+      } else {
+        applyResolvedMembership(fbUser, null);
+      }
+    },
+    [applyResolvedMembership]
+  );
+
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
     void authPersistenceReady.then(() => {
       if (!active) return;
       unsubscribe = onIdTokenChanged(auth, async (fbUser) => {
-      setUser(fbUser);
-      if (fbUser) {
-        try {
-          const tokenResult = await fbUser.getIdTokenResult();
-          const claimRole = tokenResult.claims.role as UserRole | undefined;
-          const userDocRef = doc(db, 'users', fbUser.uid);
-          const userDoc = await getDoc(userDocRef);
-          const data = userDoc.exists() ? (userDoc.data() as Partial<UserProfile>) : {};
-          const isOwner = (fbUser.email || '').toLowerCase() === OWNER_EMAIL;
-
-          const emailChangeRequest = data.emailChangeRequest;
-          if (
-            userDoc.exists() && fbUser.emailVerified && fbUser.email &&
-            emailChangeRequest?.requestedEmail?.toLowerCase() === fbUser.email.toLowerCase()
-          ) {
-            try {
-              await updateDoc(userDocRef, { email: fbUser.email.toLowerCase(), emailChangeRequest: deleteField() });
-              if (data.staffProfileId) {
-                await updateDoc(doc(db, 'staff', data.staffProfileId), { email: fbUser.email.toLowerCase(), emailChangeRequest: deleteField() });
-              }
-              if (data.username) {
-                await updateDoc(doc(db, 'usernames', data.username.toLowerCase()), { email: fbUser.email.toLowerCase() });
-              }
-              data.email = fbUser.email.toLowerCase();
-              delete data.emailChangeRequest;
-            } catch (error) {
-              console.warn('[Auth] Email verified; Farm Book login details will sync on the next sign-in.', error);
-            }
-          }
-
-          if (!userDoc.exists() && !isOwner) {
-            await signOut(auth);
-            setUser(null);
+        setUser(fbUser);
+        if (fbUser) {
+          try {
+            await syncUserSessionState(fbUser);
+          } catch (error) {
+            console.warn('[Auth] Failed resolving farm memberships.', error);
+            setActiveTenantContext(null);
+            setActiveTenantId(null);
             setProfile(null);
-            if (!signInValidationInProgress.current) setLoading(false);
-            return;
+            setMemberships([]);
+            setPendingInvites([]);
           }
-
-          if (data.active === false && !isOwner) {
-            await signOut(auth);
-            setUser(null);
-            setProfile(null);
-            if (!signInValidationInProgress.current) setLoading(false);
-            return;
-          }
-
-          if (fbUser.emailVerified && data.inviteStatus === 'pending') {
-            const acceptedAt = serverTimestamp();
-            await setDoc(userDocRef, { inviteStatus: 'accepted', acceptedAt }, { merge: true }).catch(() => {});
-            const staffProfileId = data.staffProfileId || (typeof data.staffId === 'number' ? String(data.staffId) : '');
-            if (staffProfileId) {
-              await setDoc(doc(db, 'staff', staffProfileId), { inviteStatus: 'accepted', acceptedAt }, { merge: true }).catch(() => {});
-            }
-          }
-
-          // Firestore is the current source of truth for role changes. Custom
-          // claims can remain stale until a token is refreshed, so only use a
-          // claim when the user profile has no role yet.
-          const resolvedRole: UserRole = data.role || claimRole || (isOwner ? 'admin' : 'staff');
-          const permissions: PermissionMap =
-            isOwner || resolvedRole === 'admin' || resolvedRole === 'owner'
-              ? ALL_PERMISSIONS_TRUE
-              : (data.permissions ?? {});
-
-          const resolvedProfile: UserProfile = {
-            uid: fbUser.uid,
-            email: fbUser.email || '',
-            lastSeenAt: data.lastSeenAt,
-            username: data.username,
-            staffId: data.staffId ?? null,
-            displayName: data.displayName || fbUser.displayName || fbUser.email || 'Farm User',
-            role: resolvedRole,
-            active: data.active ?? true,
-            inviteStatus: data.inviteStatus,
-            emailChangeRequest: data.emailChangeRequest,
-            permissions,
-            assignedUnitIds: data.assignedUnitIds ?? [],
-            authorizedUnits: isOwner || resolvedRole === 'admin' || resolvedRole === 'owner' || data.hasAllUnitsAccess ? ['*'] : (data.authorizedUnits ?? []),
-            hasAllUnitsAccess: isOwner || resolvedRole === 'admin' || resolvedRole === 'owner' || Boolean(data.hasAllUnitsAccess),
-          };
-
-          if (!userDoc.exists() && isOwner) {
-            await setDoc(userDocRef, {
-              email: resolvedProfile.email,
-              displayName: resolvedProfile.displayName,
-              role: 'admin',
-              active: true,
-              permissions: ALL_PERMISSIONS_TRUE,
-            }).catch(() => {});
-          }
-          setProfile(resolvedProfile);
-        } catch {
-          const isOwner = (fbUser.email || '').toLowerCase() === OWNER_EMAIL;
-          setProfile({
-            uid: fbUser.uid,
-            email: fbUser.email || '',
-            displayName: fbUser.email || 'Farm User',
-            role: isOwner ? 'admin' : 'staff',
-            active: true,
-            permissions: isOwner ? ALL_PERMISSIONS_TRUE : {},
-          });
+        } else {
+          syncGenerationRef.current += 1;
+          setActiveTenantContext(null);
+          setActiveTenantId(null);
+          setProfile(null);
+          setMemberships([]);
+          setPendingInvites([]);
+          setDeactivatedOnly(false);
         }
-      } else {
-        setProfile(null);
-      }
-      if (!signInValidationInProgress.current) setLoading(false);
+        if (!signInValidationInProgress.current) setLoading(false);
       });
     });
     return () => {
       active = false;
       unsubscribe?.();
     };
-  }, []);
+  }, [syncUserSessionState]);
 
   useEffect(() => {
-    if (!user || !profile || user.uid !== profile.uid) return;
+    if (!user || !profile || !activeTenantId || user.uid !== profile.uid || profile.tenantId !== activeTenantId) {
+      return;
+    }
 
     const updateLastSeen = () => {
-      void setDoc(doc(db, 'users', user.uid), { lastSeenAt: serverTimestamp() }, { merge: true }).catch((error) => {
-        console.warn('[Auth] Could not update last-seen timestamp.', error);
+      void setDoc(
+        tenantDoc('members', user.uid, activeTenantId),
+        { lastSeenAt: serverTimestamp(), tenantId: activeTenantId },
+        { merge: true }
+      ).catch((error) => {
+        console.warn('[Auth] Could not update membership last-seen timestamp.', error);
       });
     };
 
     updateLastSeen();
     const heartbeat = window.setInterval(updateLastSeen, 5 * 60 * 1000);
     return () => window.clearInterval(heartbeat);
-  }, [profile, user]);
+  }, [activeTenantId, profile, user]);
 
   /**
    * Supports signing in with either email or staff username.
@@ -199,43 +305,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await authPersistenceReady;
       let emailToUse = clean;
+      let usernameTenantId: string | null = null;
       if (!clean.includes('@')) {
         const unameSnap = await getDoc(doc(db, 'usernames', clean.toLowerCase()));
         if (!unameSnap.exists()) {
           throw new Error('Username not found. Please check your username or use your email.');
         }
-        const uData = unameSnap.data() as { email: string; active?: boolean };
+        const uData = unameSnap.data() as { email: string; active?: boolean; tenantId?: string };
         if (uData.active === false) {
           throw new Error('This staff account has been deactivated. Contact an administrator.');
         }
         emailToUse = uData.email;
+        usernameTenantId = uData.tenantId || null;
       }
+
       const cred = await signInWithEmailAndPassword(auth, emailToUse, password);
-      const userDoc = await getDoc(doc(db, 'users', cred.user.uid));
-      const isOwner = (cred.user.email || '').toLowerCase() === OWNER_EMAIL;
-      if (!userDoc.exists() && !isOwner) {
+      const userMemberships = await fetchUserFarmMemberships(cred.user.uid);
+      const activeList = userMemberships.filter(isMembershipActive);
+      const emailLower = (cred.user.email || '').trim().toLowerCase();
+      const invites = cred.user.emailVerified && emailLower ? await fetchPendingInvitesForEmail(emailLower) : [];
+
+      if (cred.user.emailVerified && userMemberships.length > 0 && activeList.length === 0 && invites.length === 0) {
+        setActiveTenantContext(null);
+        setActiveTenantId(null);
         setUser(null);
         setProfile(null);
         await signOut(auth);
-        throw new Error('No Farm Book invitation or staff account is linked to this email. Ask your administrator to invite you.');
+        throw new Error('Your farm access has been deactivated or revoked. Contact your farm administrator.');
       }
-      if (userDoc.exists() && (userDoc.data() as Partial<UserProfile>).active === false) {
-        setUser(null);
-        setProfile(null);
-        await signOut(auth);
-        throw new Error('This account has been deactivated. Contact an administrator.');
-      }
+
+      await syncUserSessionState(cred.user, usernameTenantId);
     } finally {
       signInValidationInProgress.current = false;
       setSigningIn(false);
     }
   };
 
-  const signUp = async (email: string, password: string) => {
-    if (email.trim().toLowerCase() !== OWNER_EMAIL) {
-      throw new Error('Farm Book access is invitation-only. Ask your administrator to invite you by email.');
+  const signUp = async (email: string, password: string, displayName?: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    const cleanName = (displayName || '').trim();
+    if (cleanName) {
+      await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
     }
-    const credential = await createUserWithEmailAndPassword(auth, email, password);
+    await setDoc(
+      doc(db, 'users', credential.user.uid),
+      {
+        uid: credential.user.uid,
+        email: cleanEmail,
+        displayName: cleanName || cleanEmail,
+        createdAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
     await sendEmailVerification(credential.user);
   };
 
@@ -250,31 +372,81 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await reload(currentUser);
     await currentUser.getIdToken(true);
     setUser(auth.currentUser);
-    setAuthRefresh((version) => version + 1);
     if (currentUser.emailVerified) {
-      const userDocRef = doc(db, 'users', currentUser.uid);
-      const userSnap = await getDoc(userDocRef);
-      if (userSnap.exists()) {
-        const data = userSnap.data() as Partial<UserProfile>;
-        if (data.inviteStatus === 'pending') {
-          const acceptedAt = serverTimestamp();
-          await setDoc(userDocRef, { inviteStatus: 'accepted', acceptedAt }, { merge: true });
-          const staffProfileId = data.staffProfileId || (typeof data.staffId === 'number' ? String(data.staffId) : '');
-          if (staffProfileId) {
-            await setDoc(doc(db, 'staff', staffProfileId), { inviteStatus: 'accepted', acceptedAt }, { merge: true });
-          }
-        }
-      }
+      await syncUserSessionState(currentUser);
     }
     return currentUser.emailVerified;
   };
 
+  const refreshMemberships = useCallback(
+    async (preferredTenantId?: string | null) => {
+      if (!auth.currentUser) return;
+      await syncUserSessionState(auth.currentUser, preferredTenantId ?? activeTenantId);
+    },
+    [activeTenantId, syncUserSessionState]
+  );
+
+  const selectFarm = useCallback(
+    (tenantId: string) => {
+      if (!user) return;
+      const target = memberships.find((m) => m.tenantId === tenantId && isMembershipActive(m));
+      if (!target) {
+        throw new Error('You do not have active access to that farm.');
+      }
+      applyResolvedMembership(user, target);
+    },
+    [applyResolvedMembership, memberships, user]
+  );
+
+  const createFarm = useCallback(
+    async (input: RegisterFarmInput) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser) throw new Error('Sign in before creating a farm.');
+      const { tenantId } = await createFarmWithOwner(currentUser, input);
+      await syncUserSessionState(currentUser, tenantId);
+      return tenantId;
+    },
+    [syncUserSessionState]
+  );
+
+  const acceptInvite = useCallback(
+    async (invite: FarmInvite) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser) throw new Error('Sign in before accepting an invitation.');
+      await acceptPendingFarmInvite(currentUser, invite);
+      await syncUserSessionState(currentUser, invite.tenantId);
+      return invite.tenantId;
+    },
+    [syncUserSessionState]
+  );
+
   const logout = async () => {
+    syncGenerationRef.current += 1;
+    setActiveTenantContext(null);
+    setActiveTenantId(null);
+    setProfile(null);
+    setMemberships([]);
+    setPendingInvites([]);
+    setDeactivatedOnly(false);
     await signOut(auth);
   };
 
+  const activeMemberships = memberships.filter(isMembershipActive);
+  const activeFarm = activeTenantId
+    ? activeMemberships.find((m) => m.tenantId === activeTenantId) ?? null
+    : null;
+  const needsFarmOnboarding = Boolean(
+    user && user.emailVerified && activeMemberships.length === 0
+  );
+  const needsFarmSelection = Boolean(
+    user &&
+    user.emailVerified &&
+    !activeTenantId &&
+    (activeMemberships.length > 1 || (activeMemberships.length >= 1 && pendingInvites.length > 0))
+  );
+
   const isAdmin = Boolean(
-    profile && (profile.role === 'owner' || profile.role === 'admin' || profile.email.toLowerCase() === OWNER_EMAIL)
+    profile && (profile.role === 'owner' || profile.role === 'admin')
   );
 
   const hasRole = (roles: UserRole[]) => {
@@ -314,7 +486,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, signingIn, isOnline, signIn, signUp, sendVerificationEmail, refreshEmailVerification, logout, hasRole, hasPerm, hasUnitAccess, isAdmin }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        activeTenantId,
+        activeFarm,
+        memberships,
+        pendingInvites,
+        needsFarmOnboarding,
+        needsFarmSelection,
+        deactivatedOnly,
+        loading,
+        signingIn,
+        isOnline,
+        signIn,
+        signUp,
+        sendVerificationEmail,
+        refreshEmailVerification,
+        refreshMemberships,
+        selectFarm,
+        createFarm,
+        acceptInvite,
+        logout,
+        hasRole,
+        hasPerm,
+        hasUnitAccess,
+        isAdmin,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

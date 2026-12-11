@@ -491,30 +491,163 @@ export function DatabaseWorkbookPanel() {
     finally { setBusy(false); setImportProgress(null); }
   }
 
-  if (!canImportDatabase) return <div className="p-5 text-sm text-red-700">Database import and export permission is required.</div>;
-  return <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-    <div className="flex items-start gap-3"><div className="rounded-lg bg-emerald-50 p-2 text-emerald-800"><Database className="h-5 w-5" /></div><div><h2 className="font-semibold text-slate-900">SQLite Database File</h2><p className="mt-1 text-sm text-slate-500">Download a relational <code>.db</code> template or a copy of current farm data. Related data is in child tables linked by IDs.</p></div></div>
-    <div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={downloadTemplate} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"><Download className="h-4 w-4" /> Download .db template</button><button type="button" disabled={busy} onClick={downloadExisting} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"><Database className="h-4 w-4" /> Download existing .db</button><label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white ${busy ? 'pointer-events-none opacity-50' : ''}`}><FileUp className="h-4 w-4" /> Choose .db file<input type="file" accept=".db,application/vnd.sqlite3,application/octet-stream" onChange={selectWorkbook} disabled={busy} className="sr-only" /></label></div>
-    {fileName && <p className="text-xs text-slate-500">Selected: {fileName}</p>}
-    {importProgress && <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2" role="status" aria-live="polite"><div className="flex items-center justify-between gap-3 text-xs"><span className="font-medium text-emerald-900">{importProgress.phase}</span><span className="tabular-nums text-emerald-800">{importProgress.total ? `${importProgress.current.toLocaleString()} / ${importProgress.total.toLocaleString()}` : '…'}</span></div><div className="h-2 overflow-hidden rounded-full bg-emerald-100"><div className="h-full rounded-full bg-emerald-600 transition-[width] duration-200" style={{ width: `${importProgress.total ? Math.min(100, Math.round((importProgress.current / importProgress.total) * 100)) : 12}%` }} /></div></div>}
-    {preview && <><div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-4 xl:grid-cols-8">{SHEET_NAMES.map((sheet) => <div key={sheet} className="rounded-lg bg-slate-50 p-2.5"><p className="truncate text-[11px] text-slate-500">{sheet}</p><p className="mt-1 text-xs font-semibold"><span className="text-emerald-700">+{counts[sheet].add}</span> · <span className="text-blue-700">{counts[sheet].update} update</span></p></div>)}</div><button type="button" disabled={busy || totalRows === 0} onClick={importWorkbook} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><FileUp className="h-4 w-4" /> {busy ? 'Importing…' : `Import ${totalRows.toLocaleString()} records`}</button></>}
-    {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}{message && <p role="status" className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">{message}</p>}
-    <details open className="rounded-xl border border-emerald-200 bg-emerald-50/50">
-      <summary className="cursor-pointer px-4 py-3 font-semibold text-slate-900">Instructions — preparing and importing a Farm Book database</summary>
-      <div className="space-y-4 border-t border-emerald-100 px-4 py-4 text-sm text-slate-700">
-        <div><h3 className="font-semibold text-slate-900">Recommended workflow</h3><ol className="mt-1 list-inside list-decimal space-y-1"><li>Download the blank <code>.db</code> template for new records, or download existing data to update records already in Farm Book.</li><li>Open the file with a SQLite database editor. The file is a real SQLite database, not a renamed spreadsheet.</li><li>Keep existing primary IDs and business IDs unchanged when editing. Add parent rows before related child rows.</li><li>For a new parent that needs child rows (for example a daily record with egg collections), import the parent first, download existing data again to get its assigned ID, then add child rows using that ID.</li><li>Save the database, choose it here, review the add/update counts, then start the import.</li><li>Keep a downloaded backup before large edits. Omitting a main row does not delete it. For an included parent, its child rows are synchronized from the file, so include every child row you want to keep.</li></ol></div>
-        <div><h3 className="font-semibold text-slate-900">Tables and relationships</h3><div className="mt-2 overflow-x-auto rounded-lg border border-slate-200 bg-white"><table className="w-full min-w-[650px] text-left text-xs"><thead className="bg-slate-100 text-slate-600"><tr><th className="px-3 py-2">Main table</th><th className="px-3 py-2">Key</th><th className="px-3 py-2">Related tables and link</th></tr></thead><tbody className="divide-y divide-slate-100">
-          <tr><td className="px-3 py-2 font-medium">Batches</td><td className="px-3 py-2">id · batchId</td><td className="px-3 py-2">DailyRecords.batchId → Batches.batchId</td></tr>
-          <tr><td className="px-3 py-2 font-medium">DailyRecords</td><td className="px-3 py-2">id</td><td className="px-3 py-2">DailyEggProduction.dailyRecordId, EggCollections.dailyRecordId, MortalityLogs.dailyRecordId, BodyWeightSamples.dailyRecordId, FeedUsage.dailyRecordId, MedicationUsage.dailyRecordId → DailyRecords.id</td></tr>
-          <tr><td className="px-3 py-2 font-medium">Products</td><td className="px-3 py-2">id · productId</td><td className="px-3 py-2">Product catalog</td></tr>
-          <tr><td className="px-3 py-2 font-medium">CustomersVendors</td><td className="px-3 py-2">id · customerId</td><td className="px-3 py-2">Orders.customerId and Payments.customerId refer to customerId</td></tr>
-          <tr><td className="px-3 py-2 font-medium">Orders</td><td className="px-3 py-2">id · purchaseId</td><td className="px-3 py-2">OrderItems.orderId and OrderStockMovements.orderId → Orders.id</td></tr>
-          <tr><td className="px-3 py-2 font-medium">Payments</td><td className="px-3 py-2">id · paymentId</td><td className="px-3 py-2">PaymentAllocations.paymentId → Payments.id</td></tr>
-          <tr><td className="px-3 py-2 font-medium">Expenses</td><td className="px-3 py-2">id · expenseId</td><td className="px-3 py-2">batchId optionally refers to Batches.batchId</td></tr>
-          <tr><td className="px-3 py-2 font-medium">FeedStockAdjustments</td><td className="px-3 py-2">id · productUniqueId</td><td className="px-3 py-2">Explicit inventory corrections, separate from daily usage and purchase history</td></tr>
-        </tbody></table></div></div>
-        <div className="grid gap-4 md:grid-cols-2"><div><h3 className="font-semibold text-slate-900">IDs and matching</h3><ul className="mt-1 list-inside list-disc space-y-1"><li>Existing rows update by their Firestore <code>id</code> or stable business key. Daily records also match by <code>batchId + recordDate</code>.</li><li>For new rows, leave supported numeric serial IDs blank to let the importer assign the next serial. New batches can leave <code>batchId</code> and <code>registrationId</code> blank if they have no daily rows in that import. Import the batch, export existing data to get its generated <code>batchId</code>, then use it on daily rows.</li><li>For child rows, preserve the parent link ID exactly. For repeated child items the parent ID and row order identify each item.</li><li>Feed stock adjustments are separate, signed by <code>direction</code> (<code>in</code> or <code>out</code>), and apply to a feed lot without rewriting its purchase or daily usage records. Their import requires an internet connection so summary balances update together.</li><li>If an import stops during a network error, some earlier writes may have completed. Correct the file and import again; matching rows update safely.</li></ul></div><div><h3 className="font-semibold text-slate-900">Data rules and scope</h3><ul className="mt-1 list-inside list-disc space-y-1"><li>Dates must be text in <code>YYYY-MM-DD</code> format.</li><li>Numeric fields must contain numbers. Boolean fields such as <code>active</code> use 0/1 or true/false.</li><li>Nested values are normalized into separate tables; this file does not store JSON blobs for collections, order items or allocations.</li><li>The importer checks SQLite integrity, required tables and parent-child foreign keys before saving.</li><li>Import writes through Farm Book services to the app's local Firestore cache and cloud sync. Offline writes queue for sync when the device reconnects.</li><li>This file covers batches, daily production, products, customers/vendors, orders, payments, expenses and feed stock adjustments. It excludes staff accounts, farm settings, computed summaries and audit logs. Add/update counts show main-table records only; linked child rows are included in each parent update.</li></ul></div></div>
+  if (!canImportDatabase) return <div className="erp-banner-error">Database import and export permission is required.</div>;
+  return (
+    <section className="erp-card space-y-4 p-3.5 sm:p-5">
+      <div className="flex items-start gap-3">
+        <div className="shrink-0 rounded-xl bg-emerald-100 p-2 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 sm:p-2.5">
+          <Database className="h-5 w-5" />
+        </div>
+        <div>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 sm:text-base">SQLite Database File</h2>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 sm:text-sm">
+            Download a relational <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-mono text-xs">.db</code> template or a copy of current farm data. Related data is stored in child tables linked by IDs.
+          </p>
+        </div>
       </div>
-    </details>
-  </section>;
+
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-2.5">
+        <button type="button" disabled={busy} onClick={downloadTemplate} className="erp-btn-secondary !h-9 justify-center text-xs sm:!h-auto sm:text-sm">
+          <Download className="h-4 w-4" /> Template .db
+        </button>
+        <button type="button" disabled={busy} onClick={downloadExisting} className="erp-btn-secondary !h-9 justify-center text-xs sm:!h-auto sm:text-sm">
+          <Database className="h-4 w-4" /> Export .db
+        </button>
+        <label className={`erp-btn-primary col-span-2 !h-9 cursor-pointer justify-center text-xs sm:!h-auto sm:text-sm ${busy ? 'pointer-events-none opacity-50' : ''}`}>
+          <FileUp className="h-4 w-4" /> Choose .db file
+          <input type="file" accept=".db,application/vnd.sqlite3,application/octet-stream" onChange={selectWorkbook} disabled={busy} className="sr-only" />
+        </label>
+      </div>
+
+      {fileName && <p className="text-xs font-mono text-slate-600 dark:text-slate-400">Selected: {fileName}</p>}
+
+      {importProgress && (
+        <div className="space-y-1.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 px-3.5 py-2.5" role="status" aria-live="polite">
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="font-semibold text-emerald-900 dark:text-emerald-200">{importProgress.phase}</span>
+            <span className="tabular-nums font-mono text-emerald-800 dark:text-emerald-300">
+              {importProgress.total ? `${importProgress.current.toLocaleString()} / ${importProgress.total.toLocaleString()}` : '…'}
+            </span>
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-emerald-200/70 dark:bg-emerald-950/60">
+            <div
+              className="h-full rounded-full bg-emerald-600 dark:bg-emerald-400 transition-[width] duration-200"
+              style={{ width: `${importProgress.total ? Math.min(100, Math.round((importProgress.current / importProgress.total) * 100)) : 12}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {preview && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5 xl:grid-cols-8">
+            {SHEET_NAMES.map((sheet) => (
+              <div key={sheet} className="erp-card-muted p-2.5">
+                <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">{sheet}</p>
+                <p className="mt-1 text-xs font-semibold tabular-nums">
+                  <span className="text-emerald-700 dark:text-emerald-400">+{counts[sheet].add}</span>
+                  <span className="text-slate-400 dark:text-slate-500"> · </span>
+                  <span className="text-sky-700 dark:text-sky-400">{counts[sheet].update} update</span>
+                </p>
+              </div>
+            ))}
+          </div>
+          <button type="button" disabled={busy || totalRows === 0} onClick={importWorkbook} className="erp-btn-primary w-full justify-center !h-9 text-xs sm:w-auto sm:!h-auto sm:text-sm">
+            <FileUp className="h-4 w-4" /> {busy ? 'Importing…' : `Import ${totalRows.toLocaleString()} records`}
+          </button>
+        </div>
+      )}
+
+      {error && <p role="alert" className="erp-banner-error">{error}</p>}
+      {message && <p role="status" className="erp-banner-info">{message}</p>}
+
+      <details className="rounded-xl border border-emerald-200/80 dark:border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-500/[0.06]">
+        <summary className="cursor-pointer px-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 select-none sm:px-4 sm:py-3 sm:text-sm">
+          Instructions — preparing and importing a Farm Book database
+        </summary>
+        <div className="space-y-4 border-t border-emerald-200/70 dark:border-emerald-500/20 px-3.5 py-3.5 text-xs text-slate-700 dark:text-slate-300 sm:px-4 sm:py-4 sm:text-sm">
+          <div>
+            <h3 className="font-semibold text-slate-900 dark:text-slate-100">Recommended workflow</h3>
+            <ol className="mt-1.5 list-inside list-decimal space-y-1 text-xs sm:text-sm leading-relaxed">
+              <li>Download the blank <code>.db</code> template for new records, or download existing data to update records already in Farm Book.</li>
+              <li>Open the file with a SQLite database editor. The file is a real SQLite database, not a renamed spreadsheet.</li>
+              <li>Keep existing primary IDs and business IDs unchanged when editing. Add parent rows before related child rows.</li>
+              <li>For a new parent that needs child rows (for example a daily record with egg collections), import the parent first, download existing data again to get its assigned ID, then add child rows using that ID.</li>
+              <li>Save the database, choose it here, review the add/update counts, then start the import.</li>
+              <li>Keep a downloaded backup before large edits. Omitting a main row does not delete it. For an included parent, its child rows are synchronized from the file, so include every child row you want to keep.</li>
+            </ol>
+          </div>
+          <div>
+            <h3 className="font-semibold text-slate-900 dark:text-slate-100">Tables and relationships</h3>
+            {/* Mobile Schema List */}
+            <div className="mt-2 divide-y divide-[var(--erp-border)] rounded-lg border border-[var(--erp-border)] bg-[var(--erp-surface)] md:hidden">
+              {[
+                ['Batches', 'id · batchId', 'DailyRecords.batchId → Batches.batchId'],
+                ['DailyRecords', 'id', 'DailyEggProduction, EggCollections, MortalityLogs, BodyWeightSamples, FeedUsage, MedicationUsage → DailyRecords.id'],
+                ['Products', 'id · productId', 'Product catalog'],
+                ['CustomersVendors', 'id · customerId', 'Orders & Payments refer to customerId'],
+                ['Orders', 'id · purchaseId', 'OrderItems & OrderStockMovements → Orders.id'],
+                ['Payments', 'id · paymentId', 'PaymentAllocations → Payments.id'],
+                ['Expenses', 'id · expenseId', 'batchId optionally refers to Batches.batchId'],
+                ['FeedStockAdjustments', 'id · productUniqueId', 'Explicit inventory corrections separate from daily usage'],
+              ].map(([tbl, key, link]) => (
+                <div key={tbl} className="space-y-0.5 px-3 py-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">{tbl}</span>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{key}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">{link}</p>
+                </div>
+              ))}
+            </div>
+            {/* Desktop Table */}
+            <div className="erp-table-wrap mt-2 hidden md:block">
+              <table className="erp-table min-w-[650px] text-xs">
+                <thead>
+                  <tr>
+                    <th>Main table</th>
+                    <th>Key</th>
+                    <th>Related tables and link</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">Batches</td><td className="font-mono">id · batchId</td><td>DailyRecords.batchId → Batches.batchId</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">DailyRecords</td><td className="font-mono">id</td><td>DailyEggProduction.dailyRecordId, EggCollections.dailyRecordId, MortalityLogs.dailyRecordId, BodyWeightSamples.dailyRecordId, FeedUsage.dailyRecordId, MedicationUsage.dailyRecordId → DailyRecords.id</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">Products</td><td className="font-mono">id · productId</td><td>Product catalog</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">CustomersVendors</td><td className="font-mono">id · customerId</td><td>Orders.customerId and Payments.customerId refer to customerId</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">Orders</td><td className="font-mono">id · purchaseId</td><td>OrderItems.orderId and OrderStockMovements.orderId → Orders.id</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">Payments</td><td className="font-mono">id · paymentId</td><td>PaymentAllocations.paymentId → Payments.id</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">Expenses</td><td className="font-mono">id · expenseId</td><td>batchId optionally refers to Batches.batchId</td></tr>
+                  <tr><td className="font-semibold text-slate-900 dark:text-slate-100">FeedStockAdjustments</td><td className="font-mono">id · productUniqueId</td><td>Explicit inventory corrections, separate from daily usage and purchase history</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 text-xs sm:text-sm leading-relaxed">
+            <div>
+              <h3 className="font-semibold text-slate-900 dark:text-slate-100">IDs and matching</h3>
+              <ul className="mt-1.5 list-inside list-disc space-y-1">
+                <li>Existing rows update by their Firestore <code>id</code> or stable business key. Daily records also match by <code>batchId + recordDate</code>.</li>
+                <li>For new rows, leave supported numeric serial IDs blank to let the importer assign the next serial. New batches can leave <code>batchId</code> and <code>registrationId</code> blank if they have no daily rows in that import. Import the batch, export existing data to get its generated <code>batchId</code>, then use it on daily rows.</li>
+                <li>For child rows, preserve the parent link ID exactly. For repeated child items the parent ID and row order identify each item.</li>
+                <li>Feed stock adjustments are separate, signed by <code>direction</code> (<code>in</code> or <code>out</code>), and apply to a feed lot without rewriting its purchase or daily usage records. Their import requires an internet connection so summary balances update together.</li>
+                <li>If an import stops during a network error, some earlier writes may have completed. Correct the file and import again; matching rows update safely.</li>
+              </ul>
+            </div>
+            <div>
+              <h3 className="font-semibold text-slate-900 dark:text-slate-100">Data rules and scope</h3>
+              <ul className="mt-1.5 list-inside list-disc space-y-1">
+                <li>Dates must be text in <code>YYYY-MM-DD</code> format.</li>
+                <li>Numeric fields must contain numbers. Boolean fields such as <code>active</code> use 0/1 or true/false.</li>
+                <li>Nested values are normalized into separate tables; this file does not store JSON blobs for collections, order items or allocations.</li>
+                <li>The importer checks SQLite integrity, required tables and parent-child foreign keys before saving.</li>
+                <li>Import writes through Farm Book services to the app's local Firestore cache and cloud sync. Offline writes queue for sync when the device reconnects.</li>
+                <li>This file covers batches, daily production, products, customers/vendors, orders, payments, expenses and feed stock adjustments. It excludes staff accounts, farm settings, computed summaries and audit logs. Add/update counts show main-table records only; linked child rows are included in each parent update.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+  );
 }

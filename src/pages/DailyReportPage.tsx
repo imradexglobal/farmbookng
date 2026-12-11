@@ -1,11 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Lock, Share2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, FileText, Lock, Share2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFarmData } from '../contexts/FarmDataContext';
 import { FormattedDateInput } from '../components/FormattedDateInput';
+import { PageHeader } from '../components/ui/PageHeader';
+import { EmptyState } from '../components/ui/EmptyState';
 import { getAllFeedStockAdjustments, getDailyRecordsByDate } from '../services/firestoreService';
 import type { DailyRecord, FeedStockAdjustment } from '../types/farm';
-import { calculateAgeWeeks, getMortalityTargetSinceArrival, computeBatchMetrics, computeEggTargetMetrics, extractPenFromBatchId, extractPenFromProductName, formatCrates, formatDisplayDate, getBatchClosingBalance } from '../utils/farmCalculations';
+import {
+  calculateAgeWeeks,
+  getMortalityTargetSinceArrival,
+  computeBatchMetrics,
+  computeEggTargetMetrics,
+  extractPenFromBatchId,
+  extractPenFromProductName,
+  formatCrates,
+  formatDisplayDate,
+  getBatchClosingBalance,
+} from '../utils/farmCalculations';
 import { reconcileFeedLots } from '../utils/feedStockReconciliation';
 import { userFriendlyError } from '../utils/userFriendlyError';
 import { ComprehensiveReportBuilder } from '../features/comprehensive-report/ComprehensiveReportBuilder';
@@ -54,23 +66,41 @@ export function DailyReportPage() {
       setIsLoadingDate(true);
       setLoadError('');
       getDailyRecordsByDate(reportDate)
-        .then((records) => { if (!cancelled) setDayRecords(records); })
-        .catch((error) => { if (!cancelled) { setDayRecords([]); setLoadError(userFriendlyError(error, 'load production records for this date')); } })
-        .finally(() => { if (!cancelled) setIsLoadingDate(false); });
-      return () => { cancelled = true; };
+        .then((records) => {
+          if (!cancelled) setDayRecords(records);
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setDayRecords([]);
+            setLoadError(userFriendlyError(error, 'load production records for this date'));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingDate(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
   }, [reportDate, recentRecords]);
 
   useEffect(() => {
     let cancelled = false;
     getAllFeedStockAdjustments()
-      .then((adjustments) => { if (!cancelled) setFeedAdjustments(adjustments); })
-      .catch((error) => { if (!cancelled) setFeedAdjustmentsError(userFriendlyError(error, 'load feed stock adjustments')); })
-      .finally(() => { if (!cancelled) setFeedAdjustmentsLoaded(true); });
-    return () => { cancelled = true; };
+      .then((adjustments) => {
+        if (!cancelled) setFeedAdjustments(adjustments);
+      })
+      .catch((error) => {
+        if (!cancelled) setFeedAdjustmentsError(userFriendlyError(error, 'load feed stock adjustments'));
+      })
+      .finally(() => {
+        if (!cancelled) setFeedAdjustmentsLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // All authorized pens from Farm Structure
   const allAuthorizedPens = useMemo(() => {
     const fromStruct = (farmConfig?.structure ?? [])
       .filter((u) => u.active && ['pen', 'brooder', 'house'].includes(u.unitType))
@@ -79,7 +109,6 @@ export function DailyReportPage() {
     return base.filter((p) => hasUnitAccess(p));
   }, [farmConfig, hasUnitAccess]);
 
-  // Pens with an actual dailyRecord on reportDate (as-at-date truth, regardless of current batch status)
   const pensWithDataOnDate = useMemo(
     () =>
       allAuthorizedPens.filter((pen) =>
@@ -102,33 +131,33 @@ export function DailyReportPage() {
     const weekday = dObj.toLocaleDateString('en-US', { weekday: 'long' });
     const dateHeading = `${weekday}, ${formatDisplayDate(reportDate, dateFormat)}`;
     const productionByPen = new Map<string, number>();
-    recentRecords.filter((record) => record.recordDate <= reportDate).forEach((record) => {
-      if (!record.eggProduction) return;
-      const pen = record.unitName || extractPenFromBatchId(record.batchId);
-      const eggs = record.eggProduction.cratesProduced * 30 + record.eggProduction.piecesProduced;
-      productionByPen.set(pen, (productionByPen.get(pen) ?? 0) + eggs);
-    });
-    const soldByPen = new Map<string, number>();
-    recentOrders.filter((order) => order.recordDate <= reportDate && ['Sale', 'Return'].includes(order.orderType) && !['Cancelled', 'Draft'].includes(order.status ?? 'Posted')).forEach((order) => {
-      const sign = order.orderType === 'Return' ? -1 : 1;
-      order.items.forEach((item) => {
-        if (!item.productName.startsWith('Pen ')) return;
-        const pen = extractPenFromProductName(item.productName);
-        soldByPen.set(pen, (soldByPen.get(pen) ?? 0) + sign * Math.round(item.quantity * 30));
+    recentRecords
+      .filter((record) => record.recordDate <= reportDate)
+      .forEach((record) => {
+        if (!record.eggProduction) return;
+        const pen = record.unitName || extractPenFromBatchId(record.batchId);
+        const eggs = record.eggProduction.cratesProduced * 30 + record.eggProduction.piecesProduced;
+        productionByPen.set(pen, (productionByPen.get(pen) ?? 0) + eggs);
       });
-    });
+    const soldByPen = new Map<string, number>();
+    recentOrders
+      .filter((order) => order.recordDate <= reportDate && ['Sale', 'Return'].includes(order.orderType) && !['Cancelled', 'Draft'].includes(order.status ?? 'Posted'))
+      .forEach((order) => {
+        const sign = order.orderType === 'Return' ? -1 : 1;
+        order.items.forEach((item) => {
+          if (!item.productName.startsWith('Pen ')) return;
+          const pen = extractPenFromProductName(item.productName);
+          soldByPen.set(pen, (soldByPen.get(pen) ?? 0) + sign * Math.round(item.quantity * 30));
+        });
+      });
     const asOfBatchBalance = (batchId: string, quantityReceived: number) => {
       const batch = batches.find((item) => item.batchId === batchId);
       return batch ? getBatchClosingBalance(batch, recentRecords, reportDate) : quantityReceived;
     };
-    // Mortality/loss percentage includes every non-sale bird out (mortality,
-    // culls, and lab losses), adjusted by reconciliation, and excludes sales.
     const asOfBatchLosses = (batchId: string) => {
       const batch = batches.find((item) => item.batchId === batchId);
       if (!batch) return 0;
-      const recordsThroughDate = recentRecords.filter(
-        (record) => record.batchId === batchId && record.recordDate <= reportDate
-      );
+      const recordsThroughDate = recentRecords.filter((record) => record.batchId === batchId && record.recordDate <= reportDate);
       return computeBatchMetrics(batch, recordsThroughDate).losses;
     };
 
@@ -152,7 +181,6 @@ export function DailyReportPage() {
       const mortalityTargetAvailable = batch !== undefined && targets.some((target) => target.week === arrivalAgeWeeks) && targets.some((target) => target.week === age);
       const targetMortalityPct = (batch ? getMortalityTargetSinceArrival(targets, arrivalAgeWeeks, age ?? arrivalAgeWeeks) : 0) * 100;
 
-      // Summarize reasons from mortalityLogs on this date
       const reasonCounts = new Map<string, number>();
       for (const m of rec.mortalityLogs || []) {
         if (m.count > 0) {
@@ -169,12 +197,11 @@ export function DailyReportPage() {
             ? 'Unknown'
             : 'None';
 
-      // Feed Intake (g/bird) & FCR (g/egg)
       const actualIntakeG = bal > 0 ? (feedKg * 1000) / bal : 0;
       const targetIntakeMin = targetRow?.feedIntakeMin ?? 0;
       const targetIntakeMax = targetRow?.feedIntakeMax ?? 0;
       const targetIntakeMid = (targetIntakeMin + targetIntakeMax) / 2;
-      const grossEggs = metrics?.grossEggs ?? (crates * 30 + pieces + cracked + damaged);
+      const grossEggs = metrics?.grossEggs ?? crates * 30 + pieces + cracked + damaged;
       const actualFcrGPerEgg = grossEggs > 0 ? (feedKg * 1000) / grossEggs : 0;
       const expectedFcrGPerEgg =
         targetRow && targetRow.fccrEgg > 0
@@ -208,7 +235,6 @@ export function DailyReportPage() {
       };
     });
 
-    // Historical store balance must use production and sales through the selected date.
     const sRows = allAuthorizedPens
       .map((pen) => ({
         pen,
@@ -217,7 +243,6 @@ export function DailyReportPage() {
       }))
       .filter((s) => s.hasRecord || s.balanceEggs !== 0);
 
-    // Egg production and egg-store WhatsApp report only applies to laying-age birds (>17 weeks).
     const eggRows = pRows.filter((row) => row.age !== null && row.age > 17);
     const eggPens = new Set(eggRows.map((row) => row.pen));
     const eggStoreRows = sRows.filter((row) => eggPens.has(row.pen));
@@ -240,9 +265,8 @@ export function DailyReportPage() {
     }
     eggLines.push(`*Store balance: ${formatEggCrateValue(totalBalEggs)}*`);
 
-    // 2. Detailed Mortality, Culls, Lab & Sold WhatsApp Text
     const mortLines: string[] = [`*${dateHeading}*`, `📉 *DAILY MORTALITY & LOSSES*`, ''];
-    let totMort = 0, totCull = 0, totLab = 0, totSold = 0;
+    let totMort = 0; let totCull = 0; let totLab = 0; let totSold = 0;
     for (const r of pRows) {
       totMort += r.mortality;
       totCull += r.culled;
@@ -260,15 +284,12 @@ export function DailyReportPage() {
     }
     mortLines.push(`_*TOTAL TODAY: Mort ${totMort} | Cull ${totCull} | Lab ${totLab} | Sold ${totSold}*_`);
 
-    // 3. Combined daily feed use, intake, FCR and end-of-day stock report.
     const feedLines: string[] = [`*🌾 FEED USAGE & STOCK REPORT*`, `*${dateHeading}*`];
-    let totBags = 0, totKg = 0;
+    let totBags = 0; let totKg = 0;
     for (const r of pRows) {
       totBags += r.feedBags;
       totKg += r.feedKg;
     }
-    // Rebuild from dated source transactions so a historical report excludes
-    // purchases, usage, and adjustments that happened after the selected day.
     const recordsThroughDate = recentRecords.filter((record) => record.recordDate <= reportDate);
     const ordersThroughDate = recentOrders.filter((order) => order.recordDate <= reportDate);
     const historicalLots = reconcileFeedLots(ordersThroughDate, recordsThroughDate, undefined);
@@ -315,9 +336,10 @@ export function DailyReportPage() {
           ? r.actualFcrGPerEgg <= r.expectedFcrGPerEgg ? ' ✅' : ' ⚠️'
           : '';
       const usedKg = r.feedKg > 0 ? r.feedKg : r.feedBags * 25;
-      const usedDisplay = usedKg <= 25
-        ? `${usedKg.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg`
-        : `${(r.feedBags > 0 ? r.feedBags : usedKg / 25).toLocaleString(undefined, { maximumFractionDigits: 2 })} bags`;
+      const usedDisplay =
+        usedKg <= 25
+          ? `${usedKg.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg`
+          : `${(r.feedBags > 0 ? r.feedBags : usedKg / 25).toLocaleString(undefined, { maximumFractionDigits: 2 })} bags`;
       feedLines.push(`*${r.pen} — ${r.liveBirds.toLocaleString()} birds*`);
       feedLines.push(`• Used: *${usedDisplay}* · Intake: *${r.actualIntakeG.toFixed(1)} g/b/d*${intakeTargetStr}`);
       feedLines.push(`• FCR: *${r.actualFcrGPerEgg > 0 ? `${r.actualFcrGPerEgg.toLocaleString(undefined, { maximumFractionDigits: 0 })} g/egg` : 'N/A'}*${fcrTargetStr}${fcrBadge}`);
@@ -344,7 +366,10 @@ export function DailyReportPage() {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setCopyMessage('Report copied. You can paste it into WhatsApp.');
-      window.setTimeout(() => { setCopiedKey((current) => current === key ? null : current); setCopyMessage(''); }, 2500);
+      window.setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+        setCopyMessage('');
+      }, 2500);
     } catch {
       setCopyMessage('Could not copy automatically. Select the report text and copy it.');
     }
@@ -357,163 +382,528 @@ export function DailyReportPage() {
   ] as const;
   const activeReport = reports.find((report) => report.key === selectedReport) ?? reports[0];
 
+  const mobileReports = [
+    { key: 'egg', shortLabel: 'Eggs', title: 'Egg Production & Store Balance' },
+    { key: 'mortality', shortLabel: 'Losses', title: 'Mortality, Culls & Lab Report' },
+    { key: 'feed', shortLabel: 'Feed', title: 'Feed Usage & Stock' },
+  ] as const;
+
   return (
-    <div className="space-y-6">
-      <div>
-          <h1 className="text-2xl font-bold text-slate-900">Daily WhatsApp Reports</h1>
-          <p className="text-sm text-slate-500">
-            Daily production, stock, and farm performance reports
-          </p>
+    <div className="space-y-4 sm:space-y-5">
+      <div className="hidden sm:block">
+        <PageHeader
+          eyebrow="Farm Operations"
+          title="Daily WhatsApp Reports"
+          description="Daily production, mortality, stock balances, and multi-page performance PDF exports."
+        />
       </div>
 
-      <div className="sticky top-[3.5rem] z-20 -mx-3 space-y-2 bg-slate-50/95 px-3 py-2 backdrop-blur sm:static sm:mx-0 sm:space-y-2 sm:bg-transparent sm:px-0 sm:py-0">
-        {selectedReport !== 'comprehensive' && <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
-          <span className="min-w-0 text-xs font-medium text-slate-600 sm:text-sm">Report date <strong className="ml-1 text-slate-900">{formatDisplayDate(reportDate, dateFormat)}</strong></span>
-          <div className="flex min-w-0 shrink-0 items-stretch gap-1">
-            <button type="button" aria-label="Previous day" title="Previous day" onClick={() => setReportDate((date) => shiftIsoDate(date, -1))} className="shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800">
+      {/* Frozen Mobile Report Switcher */}
+      <div className="sticky top-13 z-20 -mx-3 border-b border-[var(--erp-border)] bg-[var(--erp-bg)]/95 px-3 py-2 backdrop-blur md:hidden">
+        <div className="grid grid-cols-4 gap-1 rounded-xl border border-[var(--erp-border)] bg-[var(--erp-surface)] p-1" role="tablist" aria-label="WhatsApp report type">
+          {mobileReports.map((report) => (
+            <button
+              key={report.key}
+              type="button"
+              role="tab"
+              aria-selected={selectedReport === report.key}
+              onClick={() => setSelectedReport(report.key)}
+              className={`h-8 rounded-lg px-1.5 text-xs font-semibold transition ${
+                selectedReport === report.key
+                  ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {report.shortLabel}
+            </button>
+          ))}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedReport === 'comprehensive'}
+            onClick={() => setSelectedReport('comprehensive')}
+            className={`h-8 rounded-lg px-1.5 text-xs font-semibold transition ${
+              selectedReport === 'comprehensive'
+                ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            Full PDF
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Compact Date Stepper */}
+      {selectedReport !== 'comprehensive' && (
+        <div className="erp-card p-2.5 md:hidden">
+          <div className="flex items-stretch gap-1.5">
+            <button
+              type="button"
+              aria-label="Previous day"
+              onClick={() => setReportDate((date) => shiftIsoDate(date, -1))}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 active:bg-slate-100 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-200"
+            >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <FormattedDateInput
-              aria-label="Report date"
-              value={reportDate}
-              onChange={setReportDate}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  setReportDate((date) => shiftIsoDate(date, event.key === 'ArrowUp' ? 1 : -1));
-                }
-              }}
-              dateFormat={dateFormat}
-              className="w-32 min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm sm:w-40"
-            />
-            <button type="button" aria-label="Next day" title="Next day" onClick={() => setReportDate((date) => shiftIsoDate(date, 1))} className="shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800">
+            <div className="min-w-0 flex-1">
+              <FormattedDateInput
+                aria-label="Report date"
+                value={reportDate}
+                onChange={setReportDate}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setReportDate((date) => shiftIsoDate(date, event.key === 'ArrowUp' ? 1 : -1));
+                  }
+                }}
+                dateFormat={dateFormat}
+                className="erp-input h-9 w-full text-center text-xs font-bold tabular-nums"
+              />
+            </div>
+            <button
+              type="button"
+              aria-label="Next day"
+              onClick={() => setReportDate((date) => shiftIsoDate(date, 1))}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 active:bg-slate-100 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-200"
+            >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
-        </div>}
-        <div className="flex items-center gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm" role="tablist" aria-label="WhatsApp report type">
+        </div>
+      )}
+
+      {/* Desktop Controls */}
+      <div className="hidden space-y-2 md:block">
+        {selectedReport !== 'comprehensive' && (
+          <div className="erp-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+            <span className="min-w-0 text-sm font-medium text-slate-600 dark:text-slate-400">
+              Report date{' '}
+              <strong className="ml-1 tabular-nums text-slate-900 dark:text-slate-100">
+                {formatDisplayDate(reportDate, dateFormat)}
+              </strong>
+            </span>
+            <div className="flex min-w-0 shrink-0 items-stretch gap-1.5">
+              <button
+                type="button"
+                aria-label="Previous day"
+                title="Previous day"
+                onClick={() => setReportDate((date) => shiftIsoDate(date, -1))}
+                className="erp-btn-secondary px-2 py-1.5"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <FormattedDateInput
+                aria-label="Report date"
+                value={reportDate}
+                onChange={setReportDate}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setReportDate((date) => shiftIsoDate(date, event.key === 'ArrowUp' ? 1 : -1));
+                  }
+                }}
+                dateFormat={dateFormat}
+                className="erp-input w-44"
+              />
+              <button
+                type="button"
+                aria-label="Next day"
+                title="Next day"
+                onClick={() => setReportDate((date) => shiftIsoDate(date, 1))}
+                className="erp-btn-secondary px-2 py-1.5"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="erp-card flex items-center gap-1.5 overflow-x-auto p-1.5" role="tablist" aria-label="WhatsApp report type">
           {reports.map((report) => (
-            <button key={report.key} type="button" role="tab" aria-selected={selectedReport === report.key}
+            <button
+              key={report.key}
+              type="button"
+              role="tab"
+              aria-selected={selectedReport === report.key}
               onClick={() => setSelectedReport(report.key)}
-              className={`min-h-10 shrink-0 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${selectedReport === report.key ? 'bg-emerald-700 text-white shadow-sm' : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'}`}>
+              className={`min-h-9 shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition ${
+                selectedReport === report.key
+                  ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
               {report.title}
             </button>
           ))}
-          <button type="button" role="tab" aria-selected={selectedReport === 'comprehensive'} onClick={() => setSelectedReport('comprehensive')}
-            className={`min-h-10 shrink-0 rounded-lg px-3 py-2 text-xs font-semibold transition sm:text-sm ${selectedReport === 'comprehensive' ? 'bg-emerald-700 text-white shadow-sm' : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'}`}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedReport === 'comprehensive'}
+            onClick={() => setSelectedReport('comprehensive')}
+            className={`min-h-9 shrink-0 rounded-lg px-3 py-2 text-sm font-semibold transition ${
+              selectedReport === 'comprehensive'
+                ? 'bg-emerald-700 text-white shadow-xs dark:bg-emerald-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
             Comprehensive Farm Report
           </button>
         </div>
       </div>
 
       {selectedReport !== 'comprehensive' && hasPendingRecords && (
-        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex items-center gap-3 text-sm">
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+        <div className="erp-banner-warning flex items-center gap-3 text-xs sm:text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
           <div>
-            <strong>Pending Approval Detected:</strong> One or more records for <strong>{formatDisplayDate(reportDate, dateFormat)}</strong> are still <em>Pending</em>. Reports are <strong>view-only</strong> (Copy & WhatsApp Send disabled) until approved in Daily Production.
+            <strong>Pending Approval Detected:</strong> Records for <strong>{formatDisplayDate(reportDate, dateFormat)}</strong> are still <em>Pending</em>. Copy &amp; WhatsApp Send are locked until approved.
           </div>
         </div>
       )}
 
-      {copyMessage && <div role="status" aria-live="polite" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">{copyMessage}</div>}
-      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">Could not load records for {formatDisplayDate(reportDate, dateFormat)}. {loadError}</div>}
-
-      {/* Tables Overview */}
-      {selectedReport !== 'comprehensive' && <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex border-b border-slate-200 px-3 pt-2" role="tablist" aria-label="Daily overview">
-          {(['summary', 'stock'] as const).map((key) => <button key={key} type="button" role="tab" aria-selected={overviewTab === key} onClick={() => setOverviewTab(key)} className={`border-b-2 px-4 py-2.5 text-sm font-semibold capitalize ${overviewTab === key ? 'border-emerald-700 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{key === 'summary' ? 'Summary' : 'Stock'}</button>)}
+      {copyMessage && (
+        <div role="status" aria-live="polite" className="erp-banner-success">
+          {copyMessage}
         </div>
-        <div className="p-3 sm:p-5">
-        {overviewTab === 'summary' && <div className="bg-white p-2 sm:p-3">
-          <h2 className="font-semibold text-slate-800 mb-3">Active Pens Summary ({formatDisplayDate(reportDate, dateFormat)})</h2>
-          <div className="overflow-x-auto"><table className="w-full min-w-[34rem] text-sm">
-            <thead className="bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-3 py-2 text-left">Pen</th>
-                <th className="px-3 py-2 text-right">Age</th>
-                <th className="px-3 py-2 text-right">Eggs</th>
-                <th className="px-3 py-2 text-right">Target</th>
-                <th className="px-3 py-2 text-right">Mort</th>
-                <th className="px-3 py-2 text-right">Feed (bg)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {penRows.map((r) => (
-                <tr key={r.pen}>
-                  <td className="px-3 py-2 font-medium">{r.pen}</td>
-                  <td className="px-3 py-2 text-right">{r.age !== null ? `${r.age} wks` : '-'}</td>
-                  <td className="px-3 py-2 text-right font-semibold text-emerald-700">{formatCrates(r.eggs)}</td>
-                  <td className="px-3 py-2 text-right">{r.targetCrates}</td>
-                  <td className="px-3 py-2 text-right text-red-600">{r.mortality}</td>
-                  <td className="px-3 py-2 text-right">{r.feedBags.toFixed(1)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        </div>}
+      )}
+      {loadError && (
+        <div role="alert" className="erp-banner-error">
+          Could not load records for {formatDisplayDate(reportDate, dateFormat)}. {loadError}
+        </div>
+      )}
 
-        {overviewTab === 'stock' && <div className="bg-white p-2 sm:p-3">
-          <h2 className="font-semibold text-slate-800 mb-3">Closing Stock Balances</h2>
-          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-            <div className="min-w-0">
-              <h3 className="mb-1 text-sm font-semibold text-slate-700">Egg Closing Stock</h3>
-              <p className="mb-2 text-xs text-slate-500">Historical balance as of {formatDisplayDate(reportDate, dateFormat)}</p>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-slate-600"><tr><th className="px-3 py-2 text-left">Pen</th><th className="px-3 py-2 text-right">Balance</th></tr></thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {storeRows.map((s) => <tr key={s.pen}><td className="px-3 py-2 font-medium">{s.pen}</td><td className="px-3 py-2 text-right font-semibold text-amber-700">{formatCrates(s.balanceEggs)}</td></tr>)}
-                    {storeRows.length === 0 && <tr><td colSpan={2} className="px-3 py-4 text-center text-xs text-slate-500">No egg stock recorded.</td></tr>}
-                  </tbody>
-                </table>
+      {selectedReport === 'comprehensive' ? (
+        <ComprehensiveReportBuilder />
+      ) : (
+        <div className="flex flex-col gap-4 sm:gap-5">
+          {/* WhatsApp Preview: First on mobile, second on desktop */}
+          <div className="erp-card order-1 p-3.5 sm:p-5 md:order-2" role="tabpanel" aria-label={activeReport.title}>
+            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 sm:text-base">{activeReport.title}</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Preview of the message ready to copy or share on WhatsApp.
+                </p>
               </div>
+              {hasPendingRecords ? (
+                <span className="hidden items-center gap-1.5 self-start rounded-lg border border-[var(--erp-border)] bg-[var(--erp-surface-2)] px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 md:inline-flex">
+                  <Lock className="h-3.5 w-3.5" /> Locked while records are pending
+                </span>
+              ) : (
+                <div className="hidden gap-2 md:flex">
+                  <button
+                    type="button"
+                    onClick={() => copySummary(activeReport.key, activeReport.text)}
+                    className="erp-btn-primary"
+                  >
+                    {copiedKey === activeReport.key ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {copiedKey === activeReport.key ? 'Copied' : 'Copy report'}
+                  </button>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(activeReport.text)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-green-600 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-green-700"
+                  >
+                    <Share2 className="h-4 w-4" /> Share to WhatsApp
+                  </a>
+                </div>
+              )}
             </div>
-            <div className="min-w-0">
-              <h3 className="mb-1 text-sm font-semibold text-slate-700">Feed Store Balance</h3>
-              <p className="mb-2 text-xs text-slate-500">End-of-day balance as of {formatDisplayDate(reportDate, dateFormat)}</p>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-slate-600"><tr><th className="px-3 py-2 text-left">Feed</th><th className="px-3 py-2 text-right">Balance (bags)</th></tr></thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {feedStoreRows.map((feed) => <tr key={feed.name}><td className="px-3 py-2 font-medium">{feed.name}</td><td className={`px-3 py-2 text-right font-semibold ${feed.balance < 0 ? 'text-red-700' : 'text-emerald-700'}`}>{feed.balance.toFixed(2)}</td></tr>)}
-                    {feedStoreRows.length === 0 && <tr><td colSpan={2} className="px-3 py-4 text-center text-xs text-slate-500">No feed stock recorded.</td></tr>}
-                  </tbody>
-                  {feedStoreRows.length > 0 && <tfoot className="border-t bg-slate-50 font-semibold"><tr><td className="px-3 py-2">Total</td><td className="px-3 py-2 text-right">{feedStoreRows.reduce((sum, feed) => sum + feed.balance, 0).toFixed(2)}</td></tr></tfoot>}
-                </table>
+
+            {isLoadingDate || (selectedReport === 'feed' && !feedAdjustmentsLoaded) ? (
+              <div className="erp-card-muted p-6 text-center text-sm text-slate-500 dark:text-slate-400" role="status">
+                Loading report for {formatDisplayDate(reportDate, dateFormat)}…
               </div>
-            </div>
+            ) : selectedReport === 'feed' && feedAdjustmentsError ? (
+              <div role="alert" className="erp-banner-warning">
+                Feed stock adjustments could not be loaded, so this date’s closing balance may be incomplete. {feedAdjustmentsError}
+              </div>
+            ) : !loadError && penRows.length === 0 ? (
+              <EmptyState
+                icon={FileText}
+                title="No production records for this date"
+                description="Choose another date to preview its WhatsApp report."
+              />
+            ) : (
+              <textarea
+                aria-label={`${activeReport.title} message preview`}
+                readOnly
+                value={activeReport.text}
+                rows={Math.min(24, Math.max(10, activeReport.text.split('\n').length))}
+                className="erp-textarea font-mono text-xs leading-relaxed sm:text-sm"
+              />
+            )}
           </div>
-        </div>}
-      </div>
-      </section>}
 
-      {selectedReport === 'comprehensive' ? <ComprehensiveReportBuilder /> : <>
-      {/* One focused report preview at a time */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5" role="tabpanel" aria-label={activeReport.title}>
-        <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div><h2 className="font-semibold text-slate-800">{activeReport.title}</h2><p className="text-xs text-slate-500">Preview of the message that will be copied or opened in WhatsApp.</p></div>
-          {hasPendingRecords ? (
-            <span className="inline-flex items-center gap-1 self-start rounded-lg bg-slate-100 px-2.5 py-2 text-xs font-medium text-slate-500"><Lock className="h-3.5 w-3.5" /> Locked while records are pending</span>
-          ) : (
-            <div className="grid grid-cols-2 gap-2 sm:flex">
-              <button type="button" onClick={() => copySummary(activeReport.key, activeReport.text)} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800">
-                {copiedKey === activeReport.key ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}{copiedKey === activeReport.key ? 'Copied' : 'Copy report'}
-              </button>
-              <a href={`https://wa.me/?text=${encodeURIComponent(activeReport.text)}`} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white hover:bg-green-700">
-                <Share2 className="h-4 w-4" /> Share to WhatsApp
-              </a>
+          {/* Overview Summary & Stock: Second on mobile, first on desktop */}
+          <section className="erp-card order-2 overflow-hidden md:order-1">
+            <div className="flex border-b border-[var(--erp-border)] px-3 pt-1.5 sm:px-4 sm:pt-2" role="tablist" aria-label="Daily overview">
+              {(['summary', 'stock'] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={overviewTab === key}
+                  onClick={() => setOverviewTab(key)}
+                  className={`border-b-2 px-3.5 py-2 text-xs font-semibold capitalize transition sm:px-4 sm:py-2.5 sm:text-sm ${
+                    overviewTab === key
+                      ? 'border-emerald-600 text-emerald-700 dark:border-emerald-400 dark:text-emerald-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {key === 'summary' ? 'Pen Summary' : 'Closing Stock'}
+                </button>
+              ))}
             </div>
-          )}
+
+            <div className="p-3.5 sm:p-5">
+              {overviewTab === 'summary' && (
+                <div>
+                  <h2 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 sm:mb-3 sm:text-sm sm:normal-case sm:tracking-normal sm:text-slate-800 sm:dark:text-slate-100">
+                    Active Pens ({formatDisplayDate(reportDate, dateFormat)})
+                  </h2>
+
+                  {/* Mobile Pen Summary Cards */}
+                  <div className="space-y-2 md:hidden">
+                    {penRows.map((r) => (
+                      <div key={r.pen} className="erp-card-muted p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100">{r.pen}</span>
+                          <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                            {r.age !== null ? `${r.age} wks` : '—'} · {r.liveBirds.toLocaleString()} birds
+                          </span>
+                        </div>
+                        <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                          <div>
+                            <span className="block text-[10px] text-slate-400">Eggs (Tgt {r.targetCrates})</span>
+                            <strong className="font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+                              {formatCrates(r.eggs)}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-slate-400">Mort</span>
+                            <strong className={`font-bold tabular-nums ${r.mortality > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                              {r.mortality}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-slate-400">Feed</span>
+                            <strong className="font-bold text-slate-800 tabular-nums dark:text-slate-200">
+                              {r.feedBags.toFixed(1)} bg
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    {penRows.length === 0 && (
+                      <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No pen records logged for this date.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Desktop Pen Summary Table */}
+                  <div className="erp-table-wrap hidden md:block">
+                    <table className="erp-table min-w-[34rem]">
+                      <thead>
+                        <tr>
+                          <th>Pen</th>
+                          <th className="text-right">Age</th>
+                          <th className="text-right">Eggs</th>
+                          <th className="text-right">Target</th>
+                          <th className="text-right">Mort</th>
+                          <th className="text-right">Feed (bg)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {penRows.map((r) => (
+                          <tr key={r.pen}>
+                            <td className="font-semibold text-slate-900 dark:text-slate-100">{r.pen}</td>
+                            <td className="text-right tabular-nums">{r.age !== null ? `${r.age} wks` : '-'}</td>
+                            <td className="text-right font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                              {formatCrates(r.eggs)}
+                            </td>
+                            <td className="text-right tabular-nums">{r.targetCrates}</td>
+                            <td className="text-right tabular-nums text-red-600 dark:text-red-400">{r.mortality}</td>
+                            <td className="text-right tabular-nums">{r.feedBags.toFixed(1)}</td>
+                          </tr>
+                        ))}
+                        {penRows.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                              No pen records logged for this date.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {overviewTab === 'stock' && (
+                <div>
+                  <h2 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 sm:mb-3 sm:text-sm sm:normal-case sm:tracking-normal sm:text-slate-800 sm:dark:text-slate-100">
+                    Closing Stock Balances
+                  </h2>
+                  <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Egg Closing Stock
+                      </h3>
+                      <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+                        As of {formatDisplayDate(reportDate, dateFormat)}
+                      </p>
+                      <div className="space-y-1.5 md:hidden">
+                        {storeRows.map((s) => (
+                          <div key={s.pen} className="erp-card-muted flex items-center justify-between px-3 py-2 text-xs">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">{s.pen}</span>
+                            <span className="font-bold tabular-nums text-amber-700 dark:text-amber-400">{formatCrates(s.balanceEggs)}</span>
+                          </div>
+                        ))}
+                        {storeRows.length === 0 && (
+                          <p className="py-3 text-center text-xs text-slate-500 dark:text-slate-400">No egg stock recorded.</p>
+                        )}
+                      </div>
+                      <div className="erp-table-wrap hidden md:block">
+                        <table className="erp-table">
+                          <thead>
+                            <tr>
+                              <th>Pen</th>
+                              <th className="text-right">Balance</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {storeRows.map((s) => (
+                              <tr key={s.pen}>
+                                <td className="font-medium text-slate-900 dark:text-slate-100">{s.pen}</td>
+                                <td className="text-right font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                                  {formatCrates(s.balanceEggs)}
+                                </td>
+                              </tr>
+                            ))}
+                            {storeRows.length === 0 && (
+                              <tr>
+                                <td colSpan={2} className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                                  No egg stock recorded.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Feed Store Balance
+                      </h3>
+                      <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+                        End-of-day {formatDisplayDate(reportDate, dateFormat)}
+                      </p>
+                      <div className="space-y-1.5 md:hidden">
+                        {feedStoreRows.map((feed) => (
+                          <div key={feed.name} className="erp-card-muted flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                            <span className="truncate font-semibold text-slate-900 dark:text-slate-100">{feed.name}</span>
+                            <span
+                              className={`shrink-0 font-bold tabular-nums ${
+                                feed.balance < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {feed.balance.toFixed(2)} bg
+                            </span>
+                          </div>
+                        ))}
+                        {feedStoreRows.length > 0 && (
+                          <div className="flex items-center justify-between rounded-lg border border-[var(--erp-border)] bg-[var(--erp-surface-2)] px-3 py-2 text-xs font-bold">
+                            <span>Total Feed</span>
+                            <span className="tabular-nums">
+                              {feedStoreRows.reduce((sum, feed) => sum + feed.balance, 0).toFixed(2)} bg
+                            </span>
+                          </div>
+                        )}
+                        {feedStoreRows.length === 0 && (
+                          <p className="py-3 text-center text-xs text-slate-500 dark:text-slate-400">No feed stock recorded.</p>
+                        )}
+                      </div>
+                      <div className="erp-table-wrap hidden md:block">
+                        <table className="erp-table">
+                          <thead>
+                            <tr>
+                              <th>Feed</th>
+                              <th className="text-right">Balance (bags)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {feedStoreRows.map((feed) => (
+                              <tr key={feed.name}>
+                                <td className="font-medium text-slate-900 dark:text-slate-100">{feed.name}</td>
+                                <td
+                                  className={`text-right font-semibold tabular-nums ${
+                                    feed.balance < 0
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {feed.balance.toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                            {feedStoreRows.length === 0 && (
+                              <tr>
+                                <td colSpan={2} className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                                  No feed stock recorded.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                          {feedStoreRows.length > 0 && (
+                            <tfoot className="border-t border-[var(--erp-border)] bg-[var(--erp-surface-2)] font-semibold">
+                              <tr>
+                                <td className="px-3.5 py-2.5">Total</td>
+                                <td className="px-3.5 py-2.5 text-right tabular-nums">
+                                  {feedStoreRows.reduce((sum, feed) => sum + feed.balance, 0).toFixed(2)}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          )}
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Frozen Mobile Bottom Action Bar */}
+          <div className="sticky bottom-[calc(3.25rem+1px+env(safe-area-inset-bottom))] z-20 -mx-3 order-3 border-t border-[var(--erp-border)] bg-[var(--erp-surface)]/95 px-3 py-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] backdrop-blur dark:shadow-[0_-4px_16px_rgba(0,0,0,0.35)] md:hidden">
+            {hasPendingRecords ? (
+              <div className="flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--erp-border)] bg-[var(--erp-surface-2)] px-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                <Lock className="h-3.5 w-3.5" /> Locked while records are pending
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => copySummary(activeReport.key, activeReport.text)}
+                  className="erp-btn-primary h-9 text-xs shadow-sm"
+                >
+                  {copiedKey === activeReport.key ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedKey === activeReport.key ? 'Copied' : 'Copy Report'}
+                </button>
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(activeReport.text)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-green-600 px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-green-700"
+                >
+                  <Share2 className="h-3.5 w-3.5" /> Share WhatsApp
+                </a>
+              </div>
+            )}
+          </div>
         </div>
-        {isLoadingDate || (selectedReport === 'feed' && !feedAdjustmentsLoaded) ? <div className="rounded-lg border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500" role="status">Loading report for {formatDisplayDate(reportDate, dateFormat)}…</div> : selectedReport === 'feed' && feedAdjustmentsError ? (
-          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">Feed stock adjustments could not be loaded, so this date’s closing balance may be incomplete. {feedAdjustmentsError}</div>
-        ) : !loadError && penRows.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center"><p className="font-medium text-slate-700">No production records for this date</p><p className="mt-1 text-sm text-slate-500">Choose another date to preview its WhatsApp report.</p></div>
-        ) : (
-          <textarea aria-label={`${activeReport.title} message preview`} readOnly value={activeReport.text} rows={Math.min(24, Math.max(10, activeReport.text.split('\n').length))} className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-800 sm:text-sm" />
-        )}
-      </div>
-      </>}
+      )}
     </div>
   );
 }

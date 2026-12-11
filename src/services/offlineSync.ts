@@ -21,6 +21,7 @@ export interface SyncVersion {
 
 export interface SyncOperation<T extends Record<string, unknown> = Record<string, unknown>> {
   operationId: string;
+  tenantId?: string;
   entity: SyncEntity;
   recordId: string;
   kind: SyncOperationKind;

@@ -63,8 +63,16 @@ export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatu
         : CheckCircle2;
 
   const colorClass = dark
-    ? !isOnline || failed ? 'bg-amber-600 text-white' : syncing ? 'bg-sky-700 text-sky-100' : 'bg-emerald-800 text-emerald-200'
-    : !isOnline || failed ? 'border-amber-200 bg-amber-50 text-amber-800' : syncing ? 'border-sky-200 bg-sky-50 text-sky-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800';
+    ? !isOnline || failed
+      ? 'border-amber-400/35 bg-amber-500/20 text-amber-100'
+      : syncing
+        ? 'border-sky-400/35 bg-sky-500/20 text-sky-100'
+        : 'border-emerald-400/25 bg-emerald-500/15 text-emerald-100'
+    : !isOnline || failed
+      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
+      : syncing
+        ? 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300'
+        : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300';
 
   return (
     <span className="inline-flex items-center gap-1.5">
@@ -72,13 +80,26 @@ export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatu
         role="status"
         aria-live="polite"
         title={title}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium whitespace-nowrap ${colorClass} ${dark ? 'border-transparent' : ''}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap tabular-nums ${colorClass}`}
       >
         <Icon className={`h-3.5 w-3.5 ${syncing || checking ? 'animate-spin' : ''}`} aria-hidden="true" />
         {!compact && <span>{label}</span>}
         {compact && pendingCount > 0 && <span>{pendingCount}</span>}
       </span>
-      {failed && <button type="button" disabled={retrying} onClick={() => { setRetrying(true); void flushOutbox().finally(() => setRetrying(false)); }} className="rounded-md border border-amber-300 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50" title={syncError ?? 'Retry pending uploads'}>{retrying ? 'Retrying…' : 'Retry'}</button>}
+      {failed && (
+        <button
+          type="button"
+          disabled={retrying}
+          onClick={() => {
+            setRetrying(true);
+            void flushOutbox().finally(() => setRetrying(false));
+          }}
+          className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+          title={syncError ?? 'Retry pending uploads'}
+        >
+          {retrying ? 'Retrying…' : 'Retry'}
+        </button>
+      )}
     </span>
   );
 }

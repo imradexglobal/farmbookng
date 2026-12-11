@@ -22,7 +22,7 @@ export const firebaseConfig = {
 export const app: FirebaseApp = initializeApp(firebaseConfig);
 
 export let analytics: Analytics | null = null;
-if (typeof window !== 'undefined' && import.meta.env.VITE_USE_EMULATOR !== 'true') {
+if (typeof window !== 'undefined' && import.meta.env.VITE_USE_EMULATOR !== 'true' && firebaseConfig.measurementId) {
   isSupported()
     .then((supported) => {
       if (supported) analytics = getAnalytics(app);

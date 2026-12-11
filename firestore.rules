@@ -6,54 +6,97 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner() {
-      return isSignedIn() && request.auth.token.email == 'adebowaleabdulwasiu.00@gmail.com';
+    function hasVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email != null;
     }
 
-    function userDocExists() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    function authEmailLower() {
+      return request.auth.token.email.lower();
     }
 
-    function userData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function memberPath(tenantId, uid) {
+      return /databases/$(database)/documents/farms/$(tenantId)/members/$(uid);
     }
 
-    function isActiveUser() {
-      return isOwner() || (isSignedIn()
-        && request.auth.token.email_verified == true
-        && userDocExists()
-        && userData().active != false
-        && userData().inviteStatus != 'pending'
-        && userData().inviteStatus != 'revoked');
+    function farmPath(tenantId) {
+      return /databases/$(database)/documents/farms/$(tenantId);
     }
 
-    function isAdmin() {
-      return isOwner() || (isActiveUser() && (request.auth.token.role == 'admin' || request.auth.token.role == 'owner' || (userDocExists() && (userData().role == 'admin' || userData().role == 'owner'))));
+    function memberExists(tenantId, uid) {
+      return exists(memberPath(tenantId, uid));
     }
 
-    function hasPerm(perm) {
-      return isAdmin() || (isActiveUser() && userDocExists() && userData().permissions[perm] == true);
+    function memberData(tenantId) {
+      return get(memberPath(tenantId, request.auth.uid)).data;
     }
 
-    function canManageDatabaseImports() {
-      return hasPerm('can_manage_database_imports');
+    function isActiveMemberDoc(tenantId, m) {
+      return m.uid == request.auth.uid
+        && m.tenantId == tenantId
+        && m.active != false
+        && m.inviteStatus != 'pending'
+        && m.inviteStatus != 'revoked';
     }
 
-    function hasLegacyCombinedOrderPermissions() {
-      return isActiveUser() && userDocExists()
-        && userData().permissions.get('can_read_sales', null) == null
-        && userData().permissions.get('can_create_sales', null) == null
-        && userData().permissions.get('can_edit_sales', null) == null
-        && userData().permissions.get('can_delete_sales', null) == null
-        && userData().permissions.get('can_read_purchases', null) == null
-        && userData().permissions.get('can_create_purchases', null) == null
-        && userData().permissions.get('can_edit_purchases', null) == null
-        && userData().permissions.get('can_delete_purchases', null) == null;
+    function isActiveTenantMember(tenantId) {
+      return hasVerifiedEmail()
+        && memberExists(tenantId, request.auth.uid)
+        && isActiveMemberDoc(tenantId, memberData(tenantId));
     }
 
-    function hasOrderPermission(splitPermission, legacyPermission) {
-      return isAdmin() || hasPerm(splitPermission)
-        || (hasLegacyCombinedOrderPermissions() && hasPerm(legacyPermission));
+    // Fast helpers assuming caller already verified isActiveTenantMember(tenantId)
+    function roleFast(tenantId) {
+      return memberData(tenantId).role;
+    }
+
+    function isOwnerFast(tenantId) {
+      return roleFast(tenantId) == 'owner';
+    }
+
+    function isAdminFast(tenantId) {
+      return roleFast(tenantId) in ['owner', 'admin'];
+    }
+
+    function hasPermFast(tenantId, perm) {
+      return isAdminFast(tenantId) || memberData(tenantId).get('permissions', {}).get(perm, false) == true;
+    }
+
+    function canManageDatabaseImportsFast(tenantId) {
+      return hasPermFast(tenantId, 'can_manage_database_imports');
+    }
+
+    function isTenantOwner(tenantId) {
+      return isActiveTenantMember(tenantId) && isOwnerFast(tenantId);
+    }
+
+    function isTenantAdmin(tenantId) {
+      return isActiveTenantMember(tenantId) && isAdminFast(tenantId);
+    }
+
+    function tenantHasPerm(tenantId, perm) {
+      return isActiveTenantMember(tenantId) && hasPermFast(tenantId, perm);
+    }
+
+    function canManageTenantUsers(tenantId) {
+      return isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_manage_users'));
+    }
+
+    function hasLegacyCombinedOrderPermissionsFast(tenantId) {
+      let perms = memberData(tenantId).get('permissions', {});
+      return perms.get('can_read_sales', null) == null
+        && perms.get('can_create_sales', null) == null
+        && perms.get('can_edit_sales', null) == null
+        && perms.get('can_delete_sales', null) == null
+        && perms.get('can_read_purchases', null) == null
+        && perms.get('can_create_purchases', null) == null
+        && perms.get('can_edit_purchases', null) == null
+        && perms.get('can_delete_purchases', null) == null;
+    }
+
+    function hasOrderPermissionFast(tenantId, splitPermission, legacyPermission) {
+      return isAdminFast(tenantId)
+        || hasPermFast(tenantId, splitPermission)
+        || (hasLegacyCombinedOrderPermissionsFast(tenantId) && hasPermFast(tenantId, legacyPermission));
     }
 
     function isSalesOrder(data) {
@@ -66,269 +109,528 @@ service cloud.firestore {
         || (data.orderType == 'Other' && data.get('partyType', 'customer') == 'supplier');
     }
 
-    function canReadOrder(data) {
-      return (isSalesOrder(data) && hasOrderPermission('can_read_sales', 'can_read_orders'))
-        || (isPurchaseOrder(data) && hasOrderPermission('can_read_purchases', 'can_read_orders'))
-        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_read_orders'));
+    function canReadOrderFast(tenantId, data) {
+      return (isSalesOrder(data) && hasOrderPermissionFast(tenantId, 'can_read_sales', 'can_read_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermissionFast(tenantId, 'can_read_purchases', 'can_read_orders'))
+        || (hasLegacyCombinedOrderPermissionsFast(tenantId) && hasPermFast(tenantId, 'can_read_orders'));
     }
 
-    function canGetOrderForMutation(data) {
-      return canReadOrder(data)
-        || (isSalesOrder(data) && (hasOrderPermission('can_create_sales', 'can_create_orders') || hasOrderPermission('can_edit_sales', 'can_edit_orders') || hasOrderPermission('can_delete_sales', 'can_delete_orders')))
-        || (isPurchaseOrder(data) && (hasOrderPermission('can_create_purchases', 'can_create_orders') || hasOrderPermission('can_edit_purchases', 'can_edit_orders') || hasOrderPermission('can_delete_purchases', 'can_delete_orders')));
+    function canGetOrderForMutationFast(tenantId, data) {
+      return canReadOrderFast(tenantId, data)
+        || (isSalesOrder(data) && (hasOrderPermissionFast(tenantId, 'can_create_sales', 'can_create_orders') || hasOrderPermissionFast(tenantId, 'can_edit_sales', 'can_edit_orders') || hasOrderPermissionFast(tenantId, 'can_delete_sales', 'can_delete_orders')))
+        || (isPurchaseOrder(data) && (hasOrderPermissionFast(tenantId, 'can_create_purchases', 'can_create_orders') || hasOrderPermissionFast(tenantId, 'can_edit_purchases', 'can_edit_orders') || hasOrderPermissionFast(tenantId, 'can_delete_purchases', 'can_delete_orders')));
     }
 
-    function canReadOrderMovement(data) {
-      return hasPerm('can_read_inventory')
-        || (data.sourceOrderId != null && exists(/databases/$(database)/documents/orders/$(data.sourceOrderId))
-          && (canEditOrder(get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data, get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data)
-            || canDeleteOrder(get(/databases/$(database)/documents/orders/$(data.sourceOrderId)).data)));
+    function canCreateOrderFast(tenantId, data) {
+      return (isSalesOrder(data) && hasOrderPermissionFast(tenantId, 'can_create_sales', 'can_create_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermissionFast(tenantId, 'can_create_purchases', 'can_create_orders'))
+        || (hasLegacyCombinedOrderPermissionsFast(tenantId) && hasPermFast(tenantId, 'can_create_orders'));
     }
 
-    function canCreateOrderMovement(data) {
-      let parentPath = /databases/$(database)/documents/orders/$(data.sourceOrderId);
+    function canEditOrderFast(tenantId, before, after) {
+      return (isSalesOrder(before) && isSalesOrder(after) && hasOrderPermissionFast(tenantId, 'can_edit_sales', 'can_edit_orders'))
+        || (isPurchaseOrder(before) && isPurchaseOrder(after) && hasOrderPermissionFast(tenantId, 'can_edit_purchases', 'can_edit_orders'))
+        || (hasLegacyCombinedOrderPermissionsFast(tenantId) && hasPermFast(tenantId, 'can_edit_orders'));
+    }
+
+    function canDeleteOrderFast(tenantId, data) {
+      return (isSalesOrder(data) && hasOrderPermissionFast(tenantId, 'can_delete_sales', 'can_delete_orders'))
+        || (isPurchaseOrder(data) && hasOrderPermissionFast(tenantId, 'can_delete_purchases', 'can_delete_orders'))
+        || (hasLegacyCombinedOrderPermissionsFast(tenantId) && hasPermFast(tenantId, 'can_delete_orders'));
+    }
+
+    function canReadOrderMovementFast(tenantId, data) {
+      let orderPath = /databases/$(database)/documents/farms/$(tenantId)/orders/$(data.sourceOrderId);
+      return hasPermFast(tenantId, 'can_read_inventory')
+        || (data.sourceOrderId != null && exists(orderPath)
+          && (canEditOrderFast(tenantId, get(orderPath).data, get(orderPath).data)
+            || canDeleteOrderFast(tenantId, get(orderPath).data)));
+    }
+
+    function canCreateOrderMovementFast(tenantId, data) {
+      let parentPath = /databases/$(database)/documents/farms/$(tenantId)/orders/$(data.sourceOrderId);
       return data.sourceOrderId != null && (
-        (existsAfter(parentPath) && (canCreateOrder(getAfter(parentPath).data)
-          || canEditOrder(getAfter(parentPath).data, getAfter(parentPath).data)))
-        || (exists(parentPath) && canDeleteOrder(get(parentPath).data))
+        (existsAfter(parentPath) && (canCreateOrderFast(tenantId, getAfter(parentPath).data)
+          || canEditOrderFast(tenantId, getAfter(parentPath).data, getAfter(parentPath).data)))
+        || (exists(parentPath) && canDeleteOrderFast(tenantId, get(parentPath).data))
       );
     }
 
-    function canCreateOrder(data) {
-      return (isSalesOrder(data) && hasOrderPermission('can_create_sales', 'can_create_orders'))
-        || (isPurchaseOrder(data) && hasOrderPermission('can_create_purchases', 'can_create_orders'))
-        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_create_orders'));
+    function hasAllUnitsFast(tenantId) {
+      let m = memberData(tenantId);
+      return (m.role in ['owner', 'admin'])
+        || m.get('hasAllUnitsAccess', false) == true
+        || (m.get('authorizedUnits', null) != null && '*' in m.authorizedUnits);
     }
 
-    function canEditOrder(before, after) {
-      return (isSalesOrder(before) && isSalesOrder(after) && hasOrderPermission('can_edit_sales', 'can_edit_orders'))
-        || (isPurchaseOrder(before) && isPurchaseOrder(after) && hasOrderPermission('can_edit_purchases', 'can_edit_orders'))
-        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_edit_orders'));
-    }
-
-    function canDeleteOrder(data) {
-      return (isSalesOrder(data) && hasOrderPermission('can_delete_sales', 'can_delete_orders'))
-        || (isPurchaseOrder(data) && hasOrderPermission('can_delete_purchases', 'can_delete_orders'))
-        || (hasLegacyCombinedOrderPermissions() && hasPerm('can_delete_orders'));
-    }
-
-    function hasAllUnits() {
-      return isAdmin() || (isActiveUser() && userDocExists() && (userData().hasAllUnitsAccess == true || (userData().authorizedUnits != null && '*' in userData().authorizedUnits)));
-    }
-
-    function isUnitAuthorized(unitId, unitName) {
-      return hasAllUnits() || (
-        isActiveUser() && userDocExists() && userData().authorizedUnits != null && (
-          (unitId != null && unitId in userData().authorizedUnits) ||
-          (unitName != null && unitName in userData().authorizedUnits)
+    function isUnitAuthorizedFast(tenantId, unitId, unitName) {
+      let m = memberData(tenantId);
+      let units = m.get('authorizedUnits', null);
+      return hasAllUnitsFast(tenantId) || (
+        units != null && (
+          (unitId != null && unitId in units) ||
+          (unitName != null && unitName in units)
         )
       );
     }
 
-    function dailyUnitName(data) {
+    function dailyUnitName(tenantId, data) {
       return data.unitName != null
         ? data.unitName
-        : get(/databases/$(database)/documents/batches/$(data.batchId)).data.buildingName;
+        : get(/databases/$(database)/documents/farms/$(tenantId)/batches/$(data.batchId)).data.buildingName;
     }
 
-    // Username -> Auth Email lookup for login (get by exact doc only; list restricted)
+    function nonAdminCreatePermsAllowed(tenantId) {
+      let a = memberData(tenantId).get('permissions', {});
+      let n = request.resource.data.get('permissions', {});
+      let d = n.diff(a);
+      return n.size() == 0 || (d.addedKeys().size() == 0 && d.changedKeys().size() == 0);
+    }
+
+    function nonAdminUpdatePermsAllowed(tenantId) {
+      let a = memberData(tenantId).get('permissions', {});
+      let b = resource.data.get('permissions', {});
+      let n = request.resource.data.get('permissions', {});
+      let diffVsActor = n.diff(a).addedKeys().union(n.diff(a).changedKeys());
+      let diffVsBefore = n.diff(b).addedKeys().union(n.diff(b).changedKeys());
+      return n == b || diffVsActor.intersection(diffVsBefore).size() == 0;
+    }
+
+    function nonAdminUnitGrantAllowed(tenantId, beforeData, afterData) {
+      let actor = memberData(tenantId);
+      let actorUnits = actor.get('authorizedUnits', []);
+      let actorAll = (actor.role in ['owner', 'admin'])
+        || actor.get('hasAllUnitsAccess', false) == true
+        || (actorUnits != null && '*' in actorUnits);
+      let beforeAll = beforeData.get('hasAllUnitsAccess', false) == true;
+      let afterAll = afterData.get('hasAllUnitsAccess', false) == true;
+      let beforeUnits = beforeData.get('authorizedUnits', []);
+      let afterUnits = afterData.get('authorizedUnits', []);
+      let beforeWildcard = beforeUnits != null && '*' in beforeUnits;
+      let afterWildcard = afterUnits != null && '*' in afterUnits;
+      return (!afterAll || beforeAll || actorAll)
+        && (!afterWildcard || beforeWildcard || actorAll)
+        && (afterUnits == beforeUnits || actorAll || actorUnits.hasAll(afterUnits));
+    }
+
+    function isValidTenantDocWrite(tenantId) {
+      return request.resource.data.tenantId == tenantId;
+    }
+
+    function isImmutableTenantField(tenantId) {
+      return request.resource.data.tenantId == tenantId
+        && (!('tenantId' in resource.data) || resource.data.tenantId == tenantId);
+    }
+
+    // Collection group membership & invite discovery (strictly scoped to signed-in user)
+    match /{path=**}/members/{memberUid} {
+      allow get, list: if isSignedIn() && (memberUid == request.auth.uid || resource.data.uid == request.auth.uid);
+    }
+
+    match /{path=**}/invites/{inviteId} {
+      allow get, list: if hasVerifiedEmail() && resource.data.email == authEmailLower();
+    }
+
+    // Username -> Auth Email lookup for login (exact doc lookup only; tenant-scoped writes)
     match /usernames/{username} {
       allow get: if true;
-      allow list: if isAdmin() || hasPerm('can_manage_users');
-      allow create, update, delete: if isAdmin() || hasPerm('can_manage_users');
-      allow update: if isSignedIn() && resource.data.uid == request.auth.uid
-        && request.auth.token.email_verified == true
-        && request.resource.data.email == request.auth.token.email
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email']);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if request.resource.data.username == username
+        && request.resource.data.uid is string
+        && request.resource.data.uid.size() > 0
+        && request.resource.data.tenantId is string
+        && canManageTenantUsers(request.resource.data.tenantId);
+      allow update: if (
+        hasVerifiedEmail()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.email == authEmailLower()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email'])
+      ) || (
+        request.resource.data.tenantId is string
+        && canManageTenantUsers(request.resource.data.tenantId)
+        && resource.data.uid == request.resource.data.uid
+        && (!('tenantId' in resource.data) || resource.data.tenantId == request.resource.data.tenantId)
+      );
+      allow delete: if resource.data.tenantId is string && canManageTenantUsers(resource.data.tenantId);
     }
 
-    // User profiles, granular permissions, and authorizedUnits
+    // Root user identity metadata only (never role/permission/tenant authority)
     match /users/{uid} {
-      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin() || hasPerm('can_manage_users') || hasPerm('can_manage_permissions'));
-      allow create: if isAdmin() || (hasPerm('can_manage_users') && request.resource.data.role != 'owner') || (isSignedIn() && request.auth.uid == uid && isOwner());
-      allow update: if isAdmin() || ((hasPerm('can_manage_users') || hasPerm('can_manage_permissions'))
-        && request.resource.data.role == resource.data.role)
-        || (isSignedIn() && request.auth.uid == uid && request.auth.token.email_verified == true
-          && resource.data.inviteStatus == 'pending'
-          && request.resource.data.inviteStatus == 'accepted'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt']))
-        || (isSignedIn() && request.auth.uid == uid && request.auth.token.email_verified == true
-          && resource.data.emailChangeRequest.requestedEmail == request.auth.token.email
-          && request.resource.data.email == request.auth.token.email
-          && !request.resource.data.keys().hasAny(['emailChangeRequest'])
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest']))
-        || (isSignedIn() && request.auth.uid == uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt']));
-      allow delete: if isAdmin();
-    }
-
-    // Central Farm Setup & Configuration
-    match /farmConfig/{docId} {
-      allow read: if isActiveUser();
-      allow write: if isAdmin()
-        || hasPerm('can_create_farm_setup')
-        || hasPerm('can_edit_farm_setup')
-        || hasPerm('can_manage_farm_structure')
-        || hasPerm('can_manage_staff_designations')
-        || hasPerm('can_manage_operational_categories')
-        || hasPerm('can_manage_business_settings');
-    }
-
-    // Lookups, positions, permission templates, production targets
-    match /lookups/{docId} {
-      allow read: if isActiveUser();
-      allow write: if isAdmin()
-        || hasPerm('can_manage_permissions')
-        || hasPerm('can_create_batches')
-        || hasPerm('can_edit_staff')
-        || hasPerm('can_edit_farm_setup')
-        || hasPerm('can_manage_staff_designations')
-        || hasPerm('can_manage_operational_categories');
-    }
-    match /targetProduction/{docId} {
-      allow read: if isActiveUser();
-      allow create: if isAdmin() || hasPerm('can_create_farm_setup') || hasPerm('can_edit_farm_setup');
-      allow update: if isAdmin() || hasPerm('can_edit_farm_setup');
-      allow delete: if isAdmin() || hasPerm('can_delete_farm_setup');
-    }
-
-    // Batches / Flocks (CRUD + Assignment Scope)
-    match /batches/{batchId} {
-      allow read: if (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_batches') || hasPerm('can_read_production') || hasPerm('can_read_daily_report') || hasPerm('can_view_reports'))
-        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName);
-      allow create: if (hasPerm('can_create_batches') || canManageDatabaseImports())
-        && isUnitAuthorized(request.resource.data.unitId, request.resource.data.buildingName);
-      allow update: if (hasPerm('can_edit_batches') || canManageDatabaseImports())
-        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName)
-        && isUnitAuthorized(request.resource.data.unitId, request.resource.data.buildingName);
-      allow delete: if (hasPerm('can_delete_batches') || canManageDatabaseImports())
-        && isUnitAuthorized(resource.data.unitId, resource.data.buildingName);
-    }
-
-    // Daily Production Records (CRUD + Assignment Scope)
-    match /dailyRecords/{recordId} {
-      allow read: if (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_production') || hasPerm('can_read_daily_report') || hasPerm('can_view_reports'))
-        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data));
-      allow create: if (hasPerm('can_create_production') || canManageDatabaseImports())
-        && isUnitAuthorized(request.resource.data.unitId, dailyUnitName(request.resource.data));
-      allow update: if (hasPerm('can_edit_production') || hasPerm('can_approve_production') || canManageDatabaseImports())
-        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data))
-        && isUnitAuthorized(request.resource.data.unitId, dailyUnitName(request.resource.data));
-      allow delete: if (hasPerm('can_delete_production') || canManageDatabaseImports())
-        && isUnitAuthorized(resource.data.unitId, dailyUnitName(resource.data));
-    }
-
-    // Products & Inventory
-    match /products/{productId} {
-      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_inventory'));
-      allow create: if hasPerm('can_create_inventory') || canManageDatabaseImports();
-      allow update: if hasPerm('can_edit_inventory') || canManageDatabaseImports();
-      allow delete: if isAdmin() || hasPerm('can_delete_inventory') || canManageDatabaseImports();
-    }
-
-    // Immutable inventory audit events. Existing summary balances remain compatible.
-    match /stockMovements/{movementId} {
-      allow get: if isActiveUser() && (isAdmin() || canReadOrderMovement(resource.data));
-      allow list: if isActiveUser() && (isAdmin() || hasPerm('can_read_inventory'));
-      allow create: if hasPerm('can_create_inventory') || canManageDatabaseImports()
-        || (isActiveUser() && canCreateOrderMovement(request.resource.data));
-      allow update, delete: if isAdmin();
-    }
-
-    // Feed lot reconciliation adjustments used by the database importer.
-    match /feedStockAdjustments/{adjustmentId} {
-      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_inventory'));
-      allow create: if hasPerm('can_create_inventory') || hasPerm('can_edit_inventory') || canManageDatabaseImports();
-      allow update: if hasPerm('can_edit_inventory') || canManageDatabaseImports();
-      allow delete: if isAdmin() || canManageDatabaseImports();
-    }
-
-    // Customers & Vendors
-    match /customersVendors/{customerId} {
-      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_customers'));
-      allow create: if hasPerm('can_create_customers') || canManageDatabaseImports();
-      allow update: if hasPerm('can_edit_customers') || canManageDatabaseImports();
-      allow delete: if hasPerm('can_delete_customers') || canManageDatabaseImports();
-    }
-
-    // Sales and purchases remain in the shared orders collection, but each
-    // operation is authorized against its transaction type and split permission.
-    match /orders/{orderId} {
-      allow get: if isActiveUser() && (isAdmin() || canManageDatabaseImports()
-        || (!exists(/databases/$(database)/documents/orders/$(orderId)) && (hasOrderPermission('can_create_sales', 'can_create_orders') || hasOrderPermission('can_create_purchases', 'can_create_orders')))
-        || canGetOrderForMutation(resource.data));
-      allow list: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || canReadOrder(resource.data));
-      allow create: if isActiveUser() && (canManageDatabaseImports() || canCreateOrder(request.resource.data));
-      allow update: if isActiveUser() && (canManageDatabaseImports() || canEditOrder(resource.data, request.resource.data));
-      allow delete: if isActiveUser() && (canManageDatabaseImports() || canDeleteOrder(resource.data));
-    }
-
-    // Payments
-    match /payments/{paymentId} {
-      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports() || hasPerm('can_read_payments'));
-      allow create: if hasPerm('can_create_payments') || canManageDatabaseImports();
-      allow update: if isAdmin() || hasPerm('can_edit_payments') || canManageDatabaseImports();
-      allow delete: if isAdmin() || hasPerm('can_delete_payments') || canManageDatabaseImports();
-    }
-
-    // Operating Expenses / Cashbook
-    match /expenses/{expenseId} {
-      allow read: if isAdmin() || canManageDatabaseImports() || hasPerm('can_read_finance');
-      allow create: if hasPerm('can_create_expense') || canManageDatabaseImports();
-      allow update: if hasPerm('can_edit_expense') || canManageDatabaseImports();
-      allow delete: if hasPerm('can_delete_expense') || canManageDatabaseImports();
-    }
-
-    // Staff & HR Directory
-    match /staff/{staffId} {
-      allow read: if isAdmin() || hasPerm('can_read_staff') || hasPerm('can_manage_users') || hasPerm('can_manage_permissions');
-      allow create: if hasPerm('can_create_staff');
-      allow update: if hasPerm('can_edit_staff') || hasPerm('can_manage_users')
-        || (isSignedIn() && request.auth.token.email_verified == true && userDocExists()
-          && userData().staffProfileId == staffId
-          && resource.data.authUid == request.auth.uid
-          && resource.data.inviteStatus == 'pending'
-          && request.resource.data.inviteStatus == 'accepted'
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt']))
-        || (isSignedIn() && request.auth.token.email_verified == true && userDocExists()
-          && userData().staffProfileId == staffId
-          && resource.data.authUid == request.auth.uid
-          && resource.data.emailChangeRequest.requestedEmail == request.auth.token.email
-          && request.resource.data.email == request.auth.token.email
-          && !request.resource.data.keys().hasAny(['emailChangeRequest'])
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest']));
-      allow delete: if hasPerm('can_delete_staff');
-    }
-
-    // Pre-aggregated Summaries
-    match /summaries/{docId} {
-      allow read: if isActiveUser() && (isAdmin() || canManageDatabaseImports());
-      allow write: if isActiveUser() && (isAdmin() || canManageDatabaseImports());
-    }
-
-    // Immutable Audit Logs
-    match /auditLogs/{logId} {
-      allow read: if isAdmin() || hasPerm('can_view_audit');
-      allow create: if isActiveUser();
-      allow update, delete: if false;
-    }
-
-    // Immutable client outbox operations. A retry may write the same operation
-    // ID again, but it cannot alter the operation's identity or payload.
-    match /syncOperations/{operationId} {
-      allow read: if isActiveUser();
-      allow create: if isActiveUser()
-        && request.resource.data.operationId == operationId;
-      allow update: if isActiveUser()
-        && resource.data.operationId == operationId
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([]);
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if isSignedIn()
+        && request.auth.uid == uid
+        && !request.resource.data.keys().hasAny([
+          'role',
+          'permissions',
+          'authorizedUnits',
+          'hasAllUnitsAccess',
+          'assignedUnitIds',
+          'active',
+          'inviteStatus'
+        ]);
       allow delete: if false;
     }
 
-    match /syncConflicts/{conflictId} {
-      allow read: if isAdmin();
-      allow create: if isActiveUser() && request.resource.data.conflictId == conflictId;
-      allow update, delete: if isAdmin();
+    // Tenant farm roots & strictly isolated tenant subcollections
+    match /farms/{tenantId} {
+      allow get: if isSignedIn() && memberExists(tenantId, request.auth.uid);
+      allow list: if false;
+      allow create: if hasVerifiedEmail()
+        && request.resource.data.tenantId == tenantId
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.farmName is string
+        && request.resource.data.farmName.size() >= 2
+        && existsAfter(memberPath(tenantId, request.auth.uid))
+        && getAfter(memberPath(tenantId, request.auth.uid)).data.uid == request.auth.uid
+        && getAfter(memberPath(tenantId, request.auth.uid)).data.tenantId == tenantId
+        && getAfter(memberPath(tenantId, request.auth.uid)).data.role == 'owner'
+        && getAfter(memberPath(tenantId, request.auth.uid)).data.active == true
+        && getAfter(memberPath(tenantId, request.auth.uid)).data.inviteStatus == 'accepted';
+      allow update: if isTenantAdmin(tenantId)
+        && request.resource.data.tenantId == tenantId
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+
+      // Farm memberships (roles, active/invite status, permissions, unit scope)
+      match /members/{memberUid} {
+        allow read: if (isSignedIn() && (request.auth.uid == memberUid || resource.data.uid == request.auth.uid))
+          || (isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_manage_users') || hasPermFast(tenantId, 'can_manage_permissions')));
+
+        // Path A: Atomic founder creation alongside farms/{tenantId}
+        allow create: if isValidTenantDocWrite(tenantId)
+          && request.resource.data.uid == memberUid
+          && hasVerifiedEmail()
+          && request.auth.uid == memberUid
+          && !exists(farmPath(tenantId))
+          && existsAfter(farmPath(tenantId))
+          && getAfter(farmPath(tenantId)).data.ownerUid == request.auth.uid
+          && request.resource.data.role == 'owner'
+          && request.resource.data.active == true
+          && request.resource.data.inviteStatus == 'accepted';
+
+        // Path B: Verified user accepting a matching pending farm invitation
+        allow create: if isValidTenantDocWrite(tenantId)
+          && request.resource.data.uid == memberUid
+          && hasVerifiedEmail()
+          && request.auth.uid == memberUid
+          && exists(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower()))
+          && get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.status == 'pending'
+          && request.resource.data.role == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.role
+          && request.resource.data.permissions == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.permissions
+          && request.resource.data.active == true
+          && request.resource.data.inviteStatus == 'accepted';
+
+        // Path C: Owner creating any role, or Admin creating non-owner roles
+        allow create: if isValidTenantDocWrite(tenantId)
+          && request.resource.data.uid == memberUid
+          && isActiveTenantMember(tenantId)
+          && (isOwnerFast(tenantId) || (isAdminFast(tenantId) && request.resource.data.role != 'owner'));
+
+        // Path D: Delegated user manager creating non-admin member without privilege escalation
+        allow create: if isValidTenantDocWrite(tenantId)
+          && request.resource.data.uid == memberUid
+          && isActiveTenantMember(tenantId)
+          && hasPermFast(tenantId, 'can_manage_users')
+          && !(request.resource.data.role in ['owner', 'admin'])
+          && nonAdminCreatePermsAllowed(tenantId)
+          && nonAdminUnitGrantAllowed(tenantId, {}, request.resource.data);
+
+        // Update Path 1: Owner / Admin management
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && request.resource.data.uid == resource.data.uid
+          && (isOwnerFast(tenantId)
+            || (isAdminFast(tenantId) && resource.data.role != 'owner' && request.resource.data.role != 'owner'));
+
+        // Update Path 2: Delegated user/permission manager (no escalation)
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_manage_users') || hasPermFast(tenantId, 'can_manage_permissions'))
+          && !(resource.data.role in ['owner', 'admin'])
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.uid == resource.data.uid
+          && nonAdminUpdatePermsAllowed(tenantId)
+          && nonAdminUnitGrantAllowed(tenantId, resource.data, request.resource.data);
+
+        // Update Path 3: Self invite acceptance, verified email sync, or lastSeenAt heartbeat
+        allow update: if isImmutableTenantField(tenantId) && (
+          (hasVerifiedEmail()
+            && request.auth.uid == memberUid
+            && resource.data.inviteStatus == 'pending'
+            && request.resource.data.inviteStatus == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt', 'tenantId']))
+          || (hasVerifiedEmail()
+            && request.auth.uid == memberUid
+            && resource.data.emailChangeRequest.requestedEmail == authEmailLower()
+            && request.resource.data.email == authEmailLower()
+            && !request.resource.data.keys().hasAny(['emailChangeRequest'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest', 'tenantId']))
+          || (isActiveTenantMember(tenantId)
+            && request.auth.uid == memberUid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt', 'tenantId']))
+        );
+
+        allow delete: if isTenantOwner(tenantId) && memberUid != request.auth.uid;
+      }
+
+      // Cross-farm invitations for existing Farm Book Auth users
+      match /invites/{inviteId} {
+        allow read: if canManageTenantUsers(tenantId)
+          || (hasVerifiedEmail() && resource.data.email == authEmailLower());
+        allow create: if canManageTenantUsers(tenantId)
+          && isValidTenantDocWrite(tenantId)
+          && (isOwnerFast(tenantId)
+            || (isAdminFast(tenantId) && request.resource.data.role != 'owner')
+            || (!(request.resource.data.role in ['owner', 'admin'])
+              && nonAdminCreatePermsAllowed(tenantId)
+              && nonAdminUnitGrantAllowed(tenantId, {}, request.resource.data)));
+        allow update: if isImmutableTenantField(tenantId) && (
+          (canManageTenantUsers(tenantId)
+            && (isOwnerFast(tenantId)
+              || (isAdminFast(tenantId) && request.resource.data.role != 'owner')
+              || (!(request.resource.data.role in ['owner', 'admin'])
+                && nonAdminUpdatePermsAllowed(tenantId)
+                && nonAdminUnitGrantAllowed(tenantId, resource.data, request.resource.data))))
+          || (hasVerifiedEmail()
+            && resource.data.email == authEmailLower()
+            && resource.data.status == 'pending'
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.acceptedByUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'acceptedByUid', 'tenantId']))
+        );
+        allow delete: if canManageTenantUsers(tenantId);
+      }
+
+      // Central Farm Setup & Configuration
+      match /farmConfig/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId)
+            || hasPermFast(tenantId, 'can_create_farm_setup')
+            || hasPermFast(tenantId, 'can_edit_farm_setup')
+            || hasPermFast(tenantId, 'can_manage_farm_structure')
+            || hasPermFast(tenantId, 'can_manage_staff_designations')
+            || hasPermFast(tenantId, 'can_manage_operational_categories')
+            || hasPermFast(tenantId, 'can_manage_business_settings'));
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId)
+            || hasPermFast(tenantId, 'can_create_farm_setup')
+            || hasPermFast(tenantId, 'can_edit_farm_setup')
+            || hasPermFast(tenantId, 'can_manage_farm_structure')
+            || hasPermFast(tenantId, 'can_manage_staff_designations')
+            || hasPermFast(tenantId, 'can_manage_operational_categories')
+            || hasPermFast(tenantId, 'can_manage_business_settings'));
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      // Lookups, positions, permission templates, production targets
+      match /lookups/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId)
+            || hasPermFast(tenantId, 'can_manage_permissions')
+            || hasPermFast(tenantId, 'can_create_batches')
+            || hasPermFast(tenantId, 'can_edit_staff')
+            || hasPermFast(tenantId, 'can_edit_farm_setup')
+            || hasPermFast(tenantId, 'can_manage_staff_designations')
+            || hasPermFast(tenantId, 'can_manage_operational_categories'));
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId)
+            || hasPermFast(tenantId, 'can_manage_permissions')
+            || hasPermFast(tenantId, 'can_create_batches')
+            || hasPermFast(tenantId, 'can_edit_staff')
+            || hasPermFast(tenantId, 'can_edit_farm_setup')
+            || hasPermFast(tenantId, 'can_manage_staff_designations')
+            || hasPermFast(tenantId, 'can_manage_operational_categories'));
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      match /targetProduction/{docId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_create_farm_setup') || hasPermFast(tenantId, 'can_edit_farm_setup'));
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_edit_farm_setup'));
+        allow delete: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_delete_farm_setup'));
+      }
+
+      // Batches / Flocks (Tenant Isolated + Unit Assignment Scope)
+      match /batches/{batchId} {
+        allow read: if isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_batches') || hasPermFast(tenantId, 'can_read_production') || hasPermFast(tenantId, 'can_read_daily_report') || hasPermFast(tenantId, 'can_view_reports'))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, resource.data.buildingName);
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_create_batches') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, request.resource.data.unitId, request.resource.data.buildingName);
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_edit_batches') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, resource.data.buildingName)
+          && isUnitAuthorizedFast(tenantId, request.resource.data.unitId, request.resource.data.buildingName);
+        allow delete: if isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_delete_batches') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, resource.data.buildingName);
+      }
+
+      // Daily Production Records (Tenant Isolated + Unit Assignment Scope)
+      match /dailyRecords/{recordId} {
+        allow read: if isActiveTenantMember(tenantId)
+          && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_production') || hasPermFast(tenantId, 'can_read_daily_report') || hasPermFast(tenantId, 'can_view_reports'))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, dailyUnitName(tenantId, resource.data));
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_create_production') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, request.resource.data.unitId, dailyUnitName(tenantId, request.resource.data));
+        allow update: if isImmutableTenantField(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_edit_production') || hasPermFast(tenantId, 'can_approve_production') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, dailyUnitName(tenantId, resource.data))
+          && isUnitAuthorizedFast(tenantId, request.resource.data.unitId, dailyUnitName(tenantId, request.resource.data));
+        allow delete: if isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_delete_production') || canManageDatabaseImportsFast(tenantId))
+          && isUnitAuthorizedFast(tenantId, resource.data.unitId, dailyUnitName(tenantId, resource.data));
+      }
+
+      // Products & Inventory
+      match /products/{productId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_inventory'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_create_inventory') || canManageDatabaseImportsFast(tenantId));
+        allow update: if isImmutableTenantField(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_edit_inventory') || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_delete_inventory') || canManageDatabaseImportsFast(tenantId));
+      }
+
+      // Immutable inventory audit events
+      match /stockMovements/{movementId} {
+        allow get: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canReadOrderMovementFast(tenantId, resource.data));
+        allow list: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_read_inventory'));
+        allow create: if isValidTenantDocWrite(tenantId)
+          && isActiveTenantMember(tenantId)
+          && (hasPermFast(tenantId, 'can_create_inventory') || canManageDatabaseImportsFast(tenantId) || canCreateOrderMovementFast(tenantId, request.resource.data));
+        allow update: if isTenantAdmin(tenantId) && isImmutableTenantField(tenantId);
+        allow delete: if isTenantAdmin(tenantId);
+      }
+
+      match /feedStockAdjustments/{adjustmentId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_inventory'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_create_inventory') || hasPermFast(tenantId, 'can_edit_inventory') || canManageDatabaseImportsFast(tenantId));
+        allow update: if isImmutableTenantField(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_edit_inventory') || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isTenantAdmin(tenantId) || tenantHasPerm(tenantId, 'can_manage_database_imports');
+      }
+
+      // Customers & Vendors
+      match /customersVendors/{customerId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_customers'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_create_customers') || canManageDatabaseImportsFast(tenantId));
+        allow update: if isImmutableTenantField(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_edit_customers') || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_delete_customers') || canManageDatabaseImportsFast(tenantId));
+      }
+
+      // Sales & Purchases
+      match /orders/{orderId} {
+        allow get: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId)
+          || (!exists(/databases/$(database)/documents/farms/$(tenantId)/orders/$(orderId))
+            && (hasOrderPermissionFast(tenantId, 'can_create_sales', 'can_create_orders') || hasOrderPermissionFast(tenantId, 'can_create_purchases', 'can_create_orders')))
+          || canGetOrderForMutationFast(tenantId, resource.data));
+        allow list: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || canReadOrderFast(tenantId, resource.data));
+        allow create: if isActiveTenantMember(tenantId) && isValidTenantDocWrite(tenantId)
+          && (canManageDatabaseImportsFast(tenantId) || canCreateOrderFast(tenantId, request.resource.data));
+        allow update: if isActiveTenantMember(tenantId) && isImmutableTenantField(tenantId)
+          && (canManageDatabaseImportsFast(tenantId) || canEditOrderFast(tenantId, resource.data, request.resource.data));
+        allow delete: if isActiveTenantMember(tenantId)
+          && (canManageDatabaseImportsFast(tenantId) || canDeleteOrderFast(tenantId, resource.data));
+      }
+
+      // Payments
+      match /payments/{paymentId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_payments'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_create_payments') || canManageDatabaseImportsFast(tenantId));
+        allow update: if isImmutableTenantField(tenantId) && isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_edit_payments') || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_delete_payments') || canManageDatabaseImportsFast(tenantId));
+      }
+
+      // Operating Expenses / Cashbook
+      match /expenses/{expenseId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId) || hasPermFast(tenantId, 'can_read_finance'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_create_expense') || canManageDatabaseImportsFast(tenantId));
+        allow update: if isImmutableTenantField(tenantId) && isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_edit_expense') || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_delete_expense') || canManageDatabaseImportsFast(tenantId));
+      }
+
+      // Staff & HR Directory
+      match /staff/{staffId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_read_staff') || hasPermFast(tenantId, 'can_manage_users') || hasPermFast(tenantId, 'can_manage_permissions'));
+        allow create: if isValidTenantDocWrite(tenantId) && isActiveTenantMember(tenantId) && hasPermFast(tenantId, 'can_create_staff');
+        allow update: if isImmutableTenantField(tenantId) && (
+          (isActiveTenantMember(tenantId) && (hasPermFast(tenantId, 'can_edit_staff') || hasPermFast(tenantId, 'can_manage_users')))
+          || (hasVerifiedEmail()
+            && memberExists(tenantId, request.auth.uid)
+            && memberData(tenantId).staffProfileId == staffId
+            && resource.data.authUid == request.auth.uid
+            && resource.data.inviteStatus == 'pending'
+            && request.resource.data.inviteStatus == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteStatus', 'acceptedAt', 'tenantId']))
+          || (hasVerifiedEmail()
+            && memberExists(tenantId, request.auth.uid)
+            && memberData(tenantId).staffProfileId == staffId
+            && resource.data.authUid == request.auth.uid
+            && resource.data.emailChangeRequest.requestedEmail == authEmailLower()
+            && request.resource.data.email == authEmailLower()
+            && !request.resource.data.keys().hasAny(['emailChangeRequest'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['email', 'emailChangeRequest', 'tenantId']))
+          || (hasVerifiedEmail()
+            && request.resource.data.authUid == request.auth.uid
+            && resource.data.email != null
+            && resource.data.email.lower() == authEmailLower()
+            && exists(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower()))
+            && request.resource.data.inviteStatus == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authUid', 'inviteStatus', 'acceptedAt', 'accountActive', 'accountRole', 'tenantId']))
+        );
+        allow delete: if isActiveTenantMember(tenantId) && hasPermFast(tenantId, 'can_delete_staff');
+      }
+
+      // Pre-aggregated Summaries
+      match /summaries/{docId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId));
+        allow create: if isActiveTenantMember(tenantId) && isValidTenantDocWrite(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId));
+        allow update: if isActiveTenantMember(tenantId) && isImmutableTenantField(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId));
+        allow delete: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || canManageDatabaseImportsFast(tenantId));
+      }
+
+      // Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow read: if isActiveTenantMember(tenantId) && (isAdminFast(tenantId) || hasPermFast(tenantId, 'can_view_audit'));
+        allow create: if isActiveTenantMember(tenantId) && isValidTenantDocWrite(tenantId);
+        allow update, delete: if false;
+      }
+
+      // Immutable client outbox operations scoped per farm
+      match /syncOperations/{operationId} {
+        allow read: if isActiveTenantMember(tenantId);
+        allow create: if isActiveTenantMember(tenantId)
+          && isValidTenantDocWrite(tenantId)
+          && request.resource.data.operationId == operationId;
+        allow update: if isActiveTenantMember(tenantId)
+          && isImmutableTenantField(tenantId)
+          && resource.data.operationId == operationId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([]);
+        allow delete: if false;
+      }
+
+      match /syncConflicts/{conflictId} {
+        allow read: if isTenantAdmin(tenantId);
+        allow create: if isActiveTenantMember(tenantId)
+          && isValidTenantDocWrite(tenantId)
+          && request.resource.data.conflictId == conflictId;
+        allow update: if isTenantAdmin(tenantId) && isImmutableTenantField(tenantId);
+        allow delete: if isTenantAdmin(tenantId);
+      }
     }
   }
 }

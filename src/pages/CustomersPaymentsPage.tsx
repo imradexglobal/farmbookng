@@ -1,13 +1,18 @@
 import { userFriendlyError } from '../utils/userFriendlyError';
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CreditCard, Download, ImageDown, MoreHorizontal, Plus, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, CreditCard, Download, ImageDown, MoreHorizontal, Plus, Search } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useAuth } from '../contexts/AuthContext';
+import { useDialog } from '../contexts/DialogContext';
 import { useFarmData } from '../contexts/FarmDataContext';
 import { FormattedDateInput } from '../components/FormattedDateInput';
+import { Modal } from '../components/ui/Modal';
+import { PageHeader } from '../components/ui/PageHeader';
+import { StatCard } from '../components/ui/StatCard';
+import { StatusBadge } from '../components/ui/StatusBadge';
 import { deleteCustomerVendor, deletePayment, saveCustomerVendor, savePayment } from '../services/firestoreService';
 import { buildCustomerStatement, computeCustomerBalance, formatDisplayDate, formatNaira } from '../utils/farmCalculations';
 import { getNextLocalSequence } from '../utils/transactionValidation';
@@ -29,6 +34,7 @@ export function CustomersPaymentsPage() {
   const navigate = useNavigate();
   const routeParams = useParams<{ customerId: string }>();
   const isStatementRoute = Boolean(routeParams.customerId);
+  const { confirm } = useDialog();
   const { profile, hasPerm } = useAuth();
   const {
     customers,
@@ -83,6 +89,7 @@ export function CustomersPaymentsPage() {
   const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [paymentActionMessage, setPaymentActionMessage] = useState('');
   const [selectedTransaction, setSelectedTransaction] = useState<{ kind: 'order'; transaction: Order } | { kind: 'payment'; transaction: Payment } | null>(null);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   const balances = useMemo(() => {
       const rows = customers.map((c) => {
@@ -287,7 +294,13 @@ export function CustomersPaymentsPage() {
       setOpenActionMenuId(null);
       return;
     }
-    if (!window.confirm(`Delete ${customer.companyName}? This is only available because it has no opening balance, orders, or payments.`)) return;
+    const confirmed = await confirm({
+      title: `Delete ${customer.companyName}?`,
+      message: 'This is only available because the account has no opening balance, orders, or payments.',
+      confirmLabel: 'Delete Account',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       await deleteCustomerVendor(customer.id, customer, profile.email, profile.role);
       await refreshSummariesAndRecent();
@@ -310,7 +323,13 @@ export function CustomersPaymentsPage() {
 
   async function handleDeletePayment(payment: Payment) {
     if (!profile || !canDeletePayment) return;
-    if (!window.confirm(`Delete payment #${payment.paymentId} for ${formatNaira(payment.amountPaid)}? This will reopen any allocated invoice balance.`)) return;
+    const confirmed = await confirm({
+      title: `Delete payment #${payment.paymentId}?`,
+      message: `Deleting this ${formatNaira(payment.amountPaid)} payment will reopen any allocated invoice balance.`,
+      confirmLabel: 'Delete Payment',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setDeletingPaymentId(payment.id);
     setPaymentActionMessage('');
     try {
@@ -502,225 +521,1113 @@ export function CustomersPaymentsPage() {
   const selectedPaymentSide = selectedPayment ? getPaymentPartySide(selectedPayment, orders, customers) : 'unknown';
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>{isStatementRoute && <button type="button" onClick={() => navigate('/customers')} className="mb-2 inline-flex items-center gap-2 text-sm font-medium text-emerald-800"><ArrowLeft className="h-4 w-4" /> All customers &amp; vendors</button>}
-        <h1 className="text-2xl font-bold text-slate-900">{isStatementRoute ? `Statement · ${selectedCustomer?.companyName || ''}` : 'Customers & Vendors'}</h1>
-        <p className="text-sm text-slate-500">{isStatementRoute ? 'Review account activity and outstanding balances.' : 'Balances are recalculated from opening balances, posted orders, returns, and payments. Canceled and draft orders are excluded.'}</p></div>
-        {canCreateCustomer && !isStatementRoute && <button type="button" onClick={openCustomerCreate} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"><Plus className="h-4 w-4" /> Add account</button>}
-        {canRecordPayment && !isStatementRoute && <button type="button" onClick={() => openPaymentFor()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"><CreditCard className="h-4 w-4" /> Record Payment</button>}
-        {canRecordPayment && isStatementRoute && <button type="button" onClick={() => openPaymentFor(selectedCustomerId)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"><CreditCard className="h-4 w-4" /> Record Payment</button>}
+    <div className="space-y-4 sm:space-y-6">
+      {/* Mobile Frozen Top Bar */}
+      <div className="sticky top-13 z-20 -mx-3 border-b border-[var(--erp-border)] bg-[var(--erp-bg)]/95 px-3 py-2 backdrop-blur md:hidden">
+        {!isStatementRoute ? (
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={customerSearch}
+                  onChange={(event) => setCustomerSearch(event.target.value)}
+                  placeholder="Search name or phone..."
+                  aria-label="Search customer or vendor"
+                  className="erp-input !h-8 !pl-8 !pr-2 !text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileFilterOpen((open) => !open)}
+                className={`erp-btn-secondary !h-8 shrink-0 !px-2.5 text-xs ${
+                  mobileFilterOpen ? '!border-emerald-500 !text-emerald-700 dark:!text-emerald-300' : ''
+                }`}
+              >
+                Date
+              </button>
+              {canCreateCustomer && (
+                <button
+                  type="button"
+                  onClick={openCustomerCreate}
+                  className="erp-btn-secondary !h-8 shrink-0 !px-2.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New
+                </button>
+              )}
+              {canRecordPayment && (
+                <button
+                  type="button"
+                  onClick={() => openPaymentFor()}
+                  className="erp-btn-primary !h-8 shrink-0 !px-2.5 text-xs"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Pay
+                </button>
+              )}
+            </div>
+            {mobileFilterOpen && (
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">From:</span>
+                <FormattedDateInput
+                  aria-label="Show account activity from date mobile"
+                  required
+                  value={tableFromDate}
+                  onChange={setTableFromDate}
+                  dateFormat={dateFormat}
+                  className="erp-input !h-8 !py-1 text-xs flex-1"
+                />
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                  {balances.length}/{customers.length}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/customers')}
+              className="erp-btn-secondary !h-8 shrink-0 !px-2 text-xs"
+              aria-label="All customers and vendors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All
+            </button>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                {selectedCustomer?.companyName || 'Account Statement'}
+              </p>
+              <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                {selectedCustomer?.partyType === 'supplier' ? 'Vendor' : 'Customer'} statement
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={exportStatementExcel}
+                className="erp-btn-secondary !h-8 !px-2 text-xs"
+                title="Export Excel"
+              >
+                XLS
+              </button>
+              <button
+                type="button"
+                onClick={exportStatementPdf}
+                className="erp-btn-secondary !h-8 !px-2 text-xs"
+                title="Export PDF"
+              >
+                PDF
+              </button>
+              {canRecordPayment && (
+                <button
+                  type="button"
+                  onClick={() => openPaymentFor(selectedCustomerId)}
+                  className="erp-btn-primary !h-8 !px-2.5 text-xs"
+                >
+                  <CreditCard className="h-3.5 w-3.5" />
+                  Pay
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
-      {customerMessage && <div role={customerMessageError ? 'alert' : 'status'} className={`rounded-lg border px-4 py-2 text-sm ${customerMessageError ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{customerMessage}</div>}
+
+      <div className="hidden sm:block">
+        {isStatementRoute && (
+          <button
+            type="button"
+            onClick={() => navigate('/customers')}
+            className="mb-3 inline-flex items-center gap-2 text-sm font-medium text-emerald-700 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-300"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            All customers &amp; vendors
+          </button>
+        )}
+        <PageHeader
+          eyebrow={isStatementRoute ? 'Account Statement' : 'Receivables & Payables'}
+          title={isStatementRoute ? `Statement · ${selectedCustomer?.companyName || ''}` : 'Customers & Vendors'}
+          description={
+            isStatementRoute
+              ? 'Review account activity, aging buckets, and outstanding balances.'
+              : 'Balances are recalculated from opening balances, posted orders, returns, and payments. Canceled and draft orders are excluded.'
+          }
+          actions={
+            <>
+              {canCreateCustomer && !isStatementRoute && (
+                <button type="button" onClick={openCustomerCreate} className="erp-btn-secondary">
+                  <Plus className="h-4 w-4" />
+                  Add account
+                </button>
+              )}
+              {canRecordPayment && !isStatementRoute && (
+                <button type="button" onClick={() => openPaymentFor()} className="erp-btn-primary">
+                  <CreditCard className="h-4 w-4" />
+                  Record Payment
+                </button>
+              )}
+              {canRecordPayment && isStatementRoute && (
+                <button type="button" onClick={() => openPaymentFor(selectedCustomerId)} className="erp-btn-primary">
+                  <CreditCard className="h-4 w-4" />
+                  Record Payment
+                </button>
+              )}
+            </>
+          }
+        />
+      </div>
+
+      {customerMessage && (
+        <div role={customerMessageError ? 'alert' : 'status'} className={customerMessageError ? 'erp-banner-warning' : 'erp-banner-success'}>
+          {customerMessage}
+        </div>
+      )}
 
       {/* Balances Summary */}
-      {!isStatementRoute && <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 p-4">
-          <label className="grid min-w-60 flex-1 gap-1 text-xs font-medium text-slate-600">Search customer / vendor
-            <span className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input value={customerSearch} onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Name, contact, or phone" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm font-normal" /></span>
-          </label>
-          <label className="grid gap-1 text-xs font-medium text-slate-600">From date
-            <FormattedDateInput aria-label="Show account activity from date" required value={tableFromDate} onChange={setTableFromDate} dateFormat={dateFormat} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-          </label>
-          <span className="text-xs text-slate-500">Showing {balances.length} of {customers.length} accounts · balances reflect activity from selected date</span>
-        </div>
-        <div className="hidden max-h-[calc(100vh-280px)] min-h-72 overflow-auto md:block">
-        <table className="w-full text-sm text-left">
-          <thead className="sticky top-0 z-10 border-b bg-slate-50 text-slate-600 shadow-sm">
-            <tr>
-              {([['name', 'Company Name', 'text-left'], ['phone', 'Phone', 'text-left'], ['opening', 'Opening @ From (₦)', 'text-right'], ['charges', 'Net Charges (₦)', 'text-right'], ['payments', 'Payments (₦)', 'text-right'], ['balance', 'Balance (₦)', 'text-right']] as const).map(([key, label, align]) => <th key={key} className={`px-4 py-3 ${align}`} aria-sort={sortBy === key ? sortDirection === 'asc' ? 'ascending' : 'descending' : 'none'}><button type="button" onClick={() => changeSort(key)} className={`inline-flex items-center gap-1 ${align === 'text-right' ? 'justify-end' : ''}`}>{label}{sortBy === key ? sortDirection === 'asc' ? <ArrowUp className="h-3.5 w-3.5" /> : <ArrowDown className="h-3.5 w-3.5" /> : <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />}</button></th>)}
-              <th className="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {balances.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-500">{customers.length === 0 ? 'No customer or vendor accounts yet.' : 'No accounts match this search.'}</td></tr>}
-            {balances.map(({ customer, openingAtDate, totalPurchased, totalPaid, netBalance, summaryMismatch }) => (
-              <tr key={customer.customerId} tabIndex={0} aria-label={`Open statement for ${customer.companyName}`} onClick={() => navigate(`/customers/${customer.customerId}/statement`)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); navigate(`/customers/${customer.customerId}/statement`); } }} className={`cursor-pointer focus:bg-emerald-50 focus:outline-none ${customer.customerId === selectedCustomerId ? 'bg-emerald-50/50' : 'hover:bg-slate-50'}`}>
-                <td className="px-4 py-2.5 font-medium text-slate-900">{customer.companyName}<span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{customer.partyType === 'supplier' ? 'Vendor' : customer.partyType === 'both' ? 'Both' : 'Customer'}</span>{summaryMismatch && <span title="Stored summary differs from recomputed transactions" className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">Reconciled</span>}</td>
-                <td className="px-4 py-2.5 text-slate-500">{customer.businessPhone || customer.homePhone}</td>
-                <td className="px-4 py-2.5 text-right">{formatNaira(openingAtDate)}</td>
-                <td className="px-4 py-2.5 text-right">{formatNaira(totalPurchased)}</td>
-                <td className="px-4 py-2.5 text-right">{formatNaira(totalPaid)}</td>
-                <td className={`px-4 py-2.5 text-right font-semibold ${netBalance < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
-                  {formatNaira(netBalance)}
-                </td>
-                <td className="px-4 py-2.5 text-right" onClick={(event) => event.stopPropagation()}>
-                  <div className="relative inline-block text-left"><button type="button" aria-label={`Actions for ${customer.companyName}`} aria-expanded={openActionMenuId === customer.customerId} onClick={() => setOpenActionMenuId((id) => id === customer.customerId ? null : customer.customerId)} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"><MoreHorizontal className="h-5 w-5" /></button>{openActionMenuId === customer.customerId && <div className="absolute right-0 z-30 mt-1 w-48 rounded-lg border border-slate-200 bg-white p-1 text-left shadow-lg"><button type="button" onClick={() => { setViewingCustomer(customer); setOpenActionMenuId(null); }} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">View details</button>{canRecordPayment && <button type="button" onClick={() => { openPaymentFor(customer.customerId); setOpenActionMenuId(null); }} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">Record payment</button>}{canEditCustomer && <button type="button" onClick={() => openCustomerEdit(customer)} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">Edit account</button>}{canDeleteCustomer && <button type="button" disabled={!canDeleteAccountLocally(customer)} title={canDeleteAccountLocally(customer) ? 'Delete unused account' : 'Accounts with a balance, orders, or payments cannot be deleted'} onClick={() => void handleDeleteCustomer(customer)} className="w-full rounded-md px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-white">Delete account</button>}</div>}</div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
-        <div className="max-h-[calc(100dvh-280px)] min-h-72 space-y-3 overflow-y-auto p-3 md:hidden">{balances.length === 0 && <p className="p-6 text-center text-sm text-slate-500">{customers.length === 0 ? 'No customer or vendor accounts yet.' : 'No accounts match this search.'}</p>}{balances.map(({ customer, openingAtDate, totalPurchased, totalPaid, netBalance, summaryMismatch }) => <article key={customer.customerId} tabIndex={0} role="link" aria-label={`Open statement for ${customer.companyName}`} onClick={() => navigate(`/customers/${customer.customerId}/statement`)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); navigate(`/customers/${customer.customerId}/statement`); } }} className="cursor-pointer rounded-xl border border-slate-200 p-3 hover:bg-slate-50 focus:bg-emerald-50 focus:outline-none">
-          <div className="flex items-start justify-between gap-2"><div><h2 className="font-semibold text-slate-900">{customer.companyName}</h2><p className="text-xs text-slate-500">{customer.businessPhone || customer.homePhone || 'No phone recorded'} · {customer.partyType === 'supplier' ? 'Vendor' : customer.partyType === 'both' ? 'Customer & vendor' : 'Customer'}</p></div><div className="flex items-center gap-2" onClick={(event) => event.stopPropagation()}>{summaryMismatch && <span title="Stored summary differs from recomputed transactions" className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">Reconciled</span>}<div className="relative"><button type="button" aria-label={`Actions for ${customer.companyName}`} aria-expanded={openActionMenuId === customer.customerId} onClick={() => setOpenActionMenuId((id) => id === customer.customerId ? null : customer.customerId)} className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"><MoreHorizontal className="h-5 w-5" /></button>{openActionMenuId === customer.customerId && <div className="absolute right-0 z-30 mt-1 w-48 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"><button type="button" onClick={() => { setViewingCustomer(customer); setOpenActionMenuId(null); }} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">View details</button>{canRecordPayment && <button type="button" onClick={() => { openPaymentFor(customer.customerId); setOpenActionMenuId(null); }} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">Record payment</button>}{canEditCustomer && <button type="button" onClick={() => openCustomerEdit(customer)} className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-slate-50">Edit account</button>}{canDeleteCustomer && <button type="button" disabled={!canDeleteAccountLocally(customer)} title={canDeleteAccountLocally(customer) ? 'Delete unused account' : 'Accounts with a balance, orders, or payments cannot be deleted'} onClick={() => void handleDeleteCustomer(customer)} className="w-full rounded-md px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-white">Delete account</button>}</div>}</div></div></div>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-xs"><div><span className="text-slate-500">Opening @ from</span><p className="font-medium">{formatNaira(openingAtDate)}</p></div><div><span className="text-slate-500">Net charges</span><p className="font-medium">{formatNaira(totalPurchased)}</p></div><div><span className="text-slate-500">Payments</span><p className="font-medium">{formatNaira(totalPaid)}</p></div><div><span className="text-slate-500">Account balance</span><p className={`font-semibold ${netBalance < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{formatNaira(netBalance)}</p></div></div>
-        </article>)}</div>
-      </div>}
-
-      {isStatementRoute && selectedCustomer && <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[
-          ['Current / Not Due', agingSummary.current, 'text-emerald-700'],
-          ['1–30 Days', agingSummary.days1to30, 'text-amber-700'],
-          ['31–60 Days', agingSummary.days31to60, 'text-orange-700'],
-          ['Over 60 Days', agingSummary.over60, 'text-red-700'],
-        ].map(([label, value, color]) => (
-          <div key={String(label)} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <p className="text-xs font-semibold uppercase text-slate-500">{label}</p>
-            <p className={`text-xl font-bold mt-1 ${color}`}>{formatNaira(Number(value))}</p>
-            <p className="text-[11px] text-slate-500">Outstanding invoice balance</p>
-          </div>
-        ))}
-      </div>}
-
-      {customerDialogOpen && (
-        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingCustomer) setCustomerDialogOpen(false); }} className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
-          <form role="dialog" aria-modal="true" aria-labelledby="customer-dialog-title" onSubmit={handleSaveCustomer} className="my-auto max-h-[95vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-start justify-between gap-3"><div><h2 id="customer-dialog-title" className="text-lg font-semibold text-slate-900">{editingCustomer ? 'Edit account' : 'Add customer or vendor'}</h2><p className="mt-1 text-xs text-slate-500">Account changes keep existing orders, payments, and calculated balances linked by account ID.</p></div><button type="button" aria-label="Close account form" disabled={savingCustomer} onClick={() => setCustomerDialogOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-5 w-5" /></button></div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">Company / Account Name <span className="text-red-600">Required</span><input required maxLength={120} autoFocus value={customerForm.companyName} onChange={(event) => setCustomerForm((form) => ({ ...form, companyName: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Business or person name" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">Account Type<select value={customerForm.partyType ?? 'customer'} onChange={(event) => setCustomerForm((form) => ({ ...form, partyType: event.target.value as CustomerVendor['partyType'] }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal"><option value="customer">Customer</option><option value="supplier">Vendor</option><option value="both">Customer &amp; vendor</option></select></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">Contact Person<input maxLength={100} value={customerForm.contactPerson} onChange={(event) => setCustomerForm((form) => ({ ...form, contactPerson: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Contact name" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">Business Phone<input maxLength={40} value={customerForm.businessPhone} onChange={(event) => setCustomerForm((form) => ({ ...form, businessPhone: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Business phone" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">Alternative Phone<input maxLength={40} value={customerForm.homePhone} onChange={(event) => setCustomerForm((form) => ({ ...form, homePhone: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Optional" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">City<input maxLength={80} value={customerForm.city} onChange={(event) => setCustomerForm((form) => ({ ...form, city: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="City" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">Address<textarea rows={2} maxLength={300} value={customerForm.address} onChange={(event) => setCustomerForm((form) => ({ ...form, address: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Street address" /></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600">Opening Balance (₦)<input type="number" step="0.01" value={customerForm.openingBalance} onChange={(event) => setCustomerForm((form) => ({ ...form, openingBalance: Number(event.target.value) }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /><span className="font-normal text-slate-500">Uses the app’s existing account balance sign convention.</span></label>
-              <label className="grid gap-1 text-xs font-medium text-slate-600 sm:col-span-2">Notes<textarea rows={3} maxLength={1000} value={customerForm.notes} onChange={(event) => setCustomerForm((form) => ({ ...form, notes: event.target.value }))} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" placeholder="Optional notes" /></label>
-            </div>
-            {customerError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{customerError}</p>}
-            <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end"><button type="button" disabled={savingCustomer} onClick={() => setCustomerDialogOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Cancel</button><button type="submit" disabled={savingCustomer} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">{savingCustomer ? 'Saving…' : editingCustomer ? 'Save changes' : 'Create account'}</button></div>
-          </form>
-        </div>
-      )}
-
-      {viewingCustomer && (
-        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setViewingCustomer(null); }} className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
-          <section role="dialog" aria-modal="true" aria-labelledby="customer-detail-title" className="my-auto max-h-[95vh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-start justify-between"><div><p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Account details</p><h2 id="customer-detail-title" className="mt-1 text-xl font-bold text-slate-900">{viewingCustomer.companyName}</h2><p className="text-sm text-slate-500">{viewingCustomer.partyType === 'supplier' ? 'Vendor' : viewingCustomer.partyType === 'both' ? 'Customer & vendor' : 'Customer'} · Account #{viewingCustomer.customerId}</p></div><button type="button" aria-label="Close account details" onClick={() => setViewingCustomer(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button></div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{[['Contact Person', viewingCustomer.contactPerson], ['Business Phone', viewingCustomer.businessPhone], ['Alternative Phone', viewingCustomer.homePhone], ['City', viewingCustomer.city], ['Address', viewingCustomer.address], ['Opening Balance', formatNaira(viewingCustomer.openingBalance)]].map(([label, value]) => <div key={label} className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 break-words text-sm font-medium text-slate-800">{value || '—'}</p></div>)}</div>
-            {viewingCustomer.notes && <div className="rounded-lg border border-slate-200 p-3"><p className="text-xs text-slate-500">Notes</p><p className="mt-1 whitespace-pre-wrap text-sm text-slate-800">{viewingCustomer.notes}</p></div>}
-            <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-between"><button type="button" onClick={() => { navigate(`/customers/${viewingCustomer.customerId}/statement`); setViewingCustomer(null); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">View statement</button><div className="flex gap-2">{canRecordPayment && <button type="button" onClick={() => { const customerId = viewingCustomer.customerId; setViewingCustomer(null); openPaymentFor(customerId); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Record payment</button>}{canEditCustomer && <button type="button" onClick={() => { const customer = viewingCustomer; setViewingCustomer(null); openCustomerEdit(customer); }} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Edit account</button>}</div></div>
-          </section>
-        </div>
-      )}
-
-      {(canRecordPayment || canEditPayment) && paymentOpen && (
-          <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPaymentOpen(false); }} className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
-          <form role="dialog" aria-modal="true" aria-labelledby="payment-dialog-title" onSubmit={handleAddPayment} className="my-auto max-h-[95vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
-            <div className="flex items-center justify-between"><h2 id="payment-dialog-title" className="text-lg font-semibold text-slate-900">{paymentType === 'refund' ? 'Record Bank Refund' : editingPayment ? 'Edit Payment' : 'Record Payment'}</h2><button type="button" aria-label="Close payment dialog" onClick={() => { setPaymentOpen(false); setEditingPayment(null); setPaymentType('receipt'); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button></div>
-            {!editingPayment && <label className="block text-xs font-medium text-slate-600">Transaction type<select value={paymentType} onChange={(event) => { setPaymentType(event.target.value as 'receipt' | 'refund'); setPaymentAllocations([]); }} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"><option value="receipt">Customer payment received</option><option value="refund">Partial refund to customer bank account</option></select></label>}
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Customer / Vendor</label>
+      {!isStatementRoute && (
+        <div className="erp-card overflow-visible">
+          <div className="hidden md:flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-800">
+            <div className="min-w-60 flex-1">
+              <label className="erp-label">Search customer / vendor</label>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input required role="combobox" aria-autocomplete="list" aria-expanded={partyPickerOpen} aria-controls="payment-party-options" value={partyPickerOpen ? partySearch : selectedCustomer?.companyName || ''} onFocus={() => { setPartySearch(''); setPartyPickerOpen(true); }} onBlur={() => window.setTimeout(() => setPartyPickerOpen(false), 120)} onChange={(event) => { setPartySearch(event.target.value); setSelectedCustomerId(0); setPaymentAllocations([]); setPartyPickerOpen(true); }} placeholder="Search by name, contact, or phone" className="w-full rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-sm" />
-                {partyPickerOpen && <div id="payment-party-options" role="listbox" className="absolute inset-x-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xl">
-                  {filteredParties.length ? filteredParties.map((party) => <button type="button" role="option" aria-selected={selectedCustomerId === party.customerId} key={party.customerId} onMouseDown={(event) => event.preventDefault()} onClick={() => { setSelectedCustomerId(party.customerId); setPartySearch(party.companyName); setPartyPickerOpen(false); setPaymentAllocations([]); }} className="w-full rounded-md px-3 py-2 text-left hover:bg-emerald-50"><span className="block text-sm font-medium text-slate-800">{party.companyName}</span><span className="text-xs text-slate-500">{party.contactPerson}{party.businessPhone || party.homePhone ? ` · ${party.businessPhone || party.homePhone}` : ''}</span></button>) : <p className="p-3 text-sm text-slate-500">No matching customers or vendors.</p>}
-                </div>}
+                <input
+                  value={customerSearch}
+                  onChange={(event) => setCustomerSearch(event.target.value)}
+                  placeholder="Name, contact, or phone"
+                  className="erp-input !pl-9"
+                />
               </div>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Payment Date</label>
-              <FormattedDateInput required aria-required="true" placeholder="Choose the actual payment date" value={payDate} onChange={setPayDate} dateFormat={dateFormat} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-              <p className="mt-1 text-xs text-slate-500">Required · select the date the funds were received.</p>
+              <label className="erp-label">From date</label>
+              <FormattedDateInput
+                aria-label="Show account activity from date"
+                required
+                value={tableFromDate}
+                onChange={setTableFromDate}
+                dateFormat={dateFormat}
+                className="erp-input"
+              />
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Amount Paid (₦)</label>
-              <input type="number" required min={1} step="0.01" value={amountPaid} onChange={(e) => setAmountPaid(Number(e.target.value))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-            </div>
-            <div>
-              <div className="overflow-hidden rounded-xl border border-slate-200">
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2.5"><div><label className="text-sm font-semibold text-slate-800">Apply across invoices <span className="font-normal text-slate-500">(optional)</span></label><p className="text-xs text-slate-500">Choose open invoices and enter the amount for each.</p></div><span className="rounded-full bg-white px-2 py-1 text-xs font-medium text-slate-600">{payableInvoices.length} open</span></div>
-                <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto p-2">
-                {payableInvoices.length === 0 ? <p className="p-3 text-sm text-slate-500">Select a customer or vendor to see open invoices.</p> : payableInvoices.map(({ order, status }) => {
-                  const invoiceId = order.invoiceId || String(order.purchaseId);
-                  const allocation = paymentAllocations.find((item) => item.invoiceId === invoiceId);
-                  return (
-                    <div key={order.id} className="grid min-w-0 grid-cols-[auto,minmax(0,1fr),minmax(96px,124px)] items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-slate-50">
-                      <input
-                        className="h-4 w-4"
-                        type="checkbox"
-                        checked={Boolean(allocation)}
-                        onChange={(e) => setPaymentAllocations((current) => e.target.checked
-                          ? [...current, { invoiceId, amount: Math.min(amountPaid || status.outstanding, status.outstanding) }]
-                          : current.filter((item) => item.invoiceId !== invoiceId))}
-                      />
-                      <span className="min-w-0"><span className="block truncate font-medium text-slate-800">{invoiceId}</span><span className="block truncate text-slate-500">{formatDisplayDate(order.recordDate, dateFormat)} · {order.orderType} · Due {formatNaira(status.outstanding)}</span></span>
-                      {allocation && (
-                        <input
-                          type="number"
-                          min="0.01"
-                          step="0.01"
-                          value={allocation.amount}
-                          onChange={(e) => setPaymentAllocations((current) => current.map((item) => item.invoiceId === invoiceId ? { ...item, amount: Number(e.target.value) } : item))}
-                          className="w-full min-w-0 rounded-md border border-slate-300 px-2 py-1.5 text-right text-sm"
-                          aria-label={`Allocation for ${invoiceId}`}
-                        />
-                      ) || <span className="text-right text-slate-400">Unselected</span>}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs"><span className="text-slate-500">Allocated: {formatNaira(paymentAllocations.reduce((sum, allocation) => sum + allocation.amount, 0))}</span><span className="text-slate-500">Payment: {formatNaira(amountPaid)}</span></div>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">If no invoices are selected, the payment will remain unallocated. When selected, allocations must add up to the payment amount.</p>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Channel</label>
-                <select value={paymentChannel} onChange={(e) => setPaymentChannel(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
-                {(paymentMethods.length > 0 ? paymentMethods.map((m) => m.name) : ['Bank', 'Cash']).map((ch) => (
-                  <option key={ch} value={ch}>{ch}</option>
+            <span className="pb-1 text-xs text-slate-500 dark:text-slate-400">
+              Showing {balances.length} of {customers.length} accounts · balances reflect activity from selected date
+            </span>
+          </div>
+
+          <div className="hidden max-h-[calc(100vh-280px)] min-h-72 overflow-auto md:block">
+            <table className="erp-table">
+              <thead className="sticky top-0 z-10">
+                <tr>
+                  {(
+                    [
+                      ['name', 'Company Name', 'text-left'],
+                      ['phone', 'Phone', 'text-left'],
+                      ['opening', 'Opening @ From (₦)', 'text-right'],
+                      ['charges', 'Net Charges (₦)', 'text-right'],
+                      ['payments', 'Payments (₦)', 'text-right'],
+                      ['balance', 'Balance (₦)', 'text-right'],
+                    ] as const
+                  ).map(([key, label, align]) => (
+                    <th
+                      key={key}
+                      className={align}
+                      aria-sort={sortBy === key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => changeSort(key)}
+                        className={`inline-flex items-center gap-1 hover:text-emerald-700 dark:hover:text-emerald-400 ${
+                          align === 'text-right' ? 'justify-end' : ''
+                        }`}
+                      >
+                        {label}
+                        {sortBy === key ? (
+                          sortDirection === 'asc' ? (
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="h-3.5 w-3.5 opacity-50" />
+                        )}
+                      </button>
+                    </th>
+                  ))}
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {balances.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                      {customers.length === 0 ? 'No customer or vendor accounts yet.' : 'No accounts match this search.'}
+                    </td>
+                  </tr>
+                )}
+                {balances.map(({ customer, openingAtDate, totalPurchased, totalPaid, netBalance, summaryMismatch }) => (
+                  <tr
+                    key={customer.customerId}
+                    tabIndex={0}
+                    aria-label={`Open statement for ${customer.companyName}`}
+                    onClick={() => navigate(`/customers/${customer.customerId}/statement`)}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        navigate(`/customers/${customer.customerId}/statement`);
+                      }
+                    }}
+                    className={`cursor-pointer focus:outline-none ${
+                      customer.customerId === selectedCustomerId ? 'bg-emerald-50/50 dark:bg-emerald-500/10' : ''
+                    }`}
+                  >
+                    <td className="font-medium text-slate-900 dark:text-slate-100">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span>{customer.companyName}</span>
+                        <StatusBadge
+                          tone={customer.partyType === 'supplier' ? 'purple' : customer.partyType === 'both' ? 'info' : 'neutral'}
+                        >
+                          {customer.partyType === 'supplier' ? 'Vendor' : customer.partyType === 'both' ? 'Both' : 'Customer'}
+                        </StatusBadge>
+                        {summaryMismatch && (
+                          <StatusBadge tone="warning">Reconciled</StatusBadge>
+                        )}
+                      </span>
+                    </td>
+                    <td className="text-slate-500 dark:text-slate-400">
+                      {customer.businessPhone || customer.homePhone || '—'}
+                    </td>
+                    <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {formatNaira(openingAtDate)}
+                    </td>
+                    <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {formatNaira(totalPurchased)}
+                    </td>
+                    <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {formatNaira(totalPaid)}
+                    </td>
+                    <td
+                      className={`text-right font-mono font-semibold tabular-nums ${
+                        netBalance < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatNaira(netBalance)}
+                    </td>
+                    <td className="text-right" onClick={(event) => event.stopPropagation()}>
+                      <div className="relative inline-block text-left">
+                        <button
+                          type="button"
+                          aria-label={`Actions for ${customer.companyName}`}
+                          aria-expanded={openActionMenuId === customer.customerId}
+                          onClick={() =>
+                            setOpenActionMenuId((id) => (id === customer.customerId ? null : customer.customerId))
+                          }
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        >
+                          <MoreHorizontal className="h-5 w-5" />
+                        </button>
+                        {openActionMenuId === customer.customerId && (
+                          <div className="absolute right-0 z-30 mt-1 w-48 rounded-xl border border-slate-200 bg-white p-1.5 text-left shadow-xl dark:border-slate-700 dark:bg-[#151F2B]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingCustomer(customer);
+                                setOpenActionMenuId(null);
+                              }}
+                              className="w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              View details
+                            </button>
+                            {canRecordPayment && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  openPaymentFor(customer.customerId);
+                                  setOpenActionMenuId(null);
+                                }}
+                                className="w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                              >
+                                Record payment
+                              </button>
+                            )}
+                            {canEditCustomer && (
+                              <button
+                                type="button"
+                                onClick={() => openCustomerEdit(customer)}
+                                className="w-full rounded-lg px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                              >
+                                Edit account
+                              </button>
+                            )}
+                            {canDeleteCustomer && (
+                              <button
+                                type="button"
+                                disabled={!canDeleteAccountLocally(customer)}
+                                title={
+                                  canDeleteAccountLocally(customer)
+                                    ? 'Delete unused account'
+                                    : 'Accounts with a balance, orders, or payments cannot be deleted'
+                                }
+                                onClick={() => void handleDeleteCustomer(customer)}
+                                className="w-full rounded-lg px-3 py-2 text-left text-sm text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent dark:text-red-400 dark:hover:bg-red-500/10 dark:disabled:text-slate-600"
+                              >
+                                Delete account
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
+            {balances.length === 0 && (
+              <p className="p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                {customers.length === 0 ? 'No customer or vendor accounts yet.' : 'No accounts match this search.'}
+              </p>
+            )}
+            {balances.map(({ customer, openingAtDate, totalPurchased, totalPaid, netBalance, summaryMismatch }) => (
+              <article
+                key={customer.customerId}
+                tabIndex={0}
+                role="link"
+                aria-label={`Open statement for ${customer.companyName}`}
+                onClick={() => navigate(`/customers/${customer.customerId}/statement`)}
+                onKeyDown={(event) => {
+                  if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                    event.preventDefault();
+                    navigate(`/customers/${customer.customerId}/statement`);
+                  }
+                }}
+                className="cursor-pointer p-3 transition-colors active:bg-slate-50 dark:active:bg-slate-800/40 focus:outline-none"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {customer.companyName}
+                    </h2>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {customer.partyType === 'supplier'
+                        ? 'Vendor'
+                        : customer.partyType === 'both'
+                          ? 'Customer & vendor'
+                          : 'Customer'}
+                      {customer.businessPhone || customer.homePhone ? ` · ${customer.businessPhone || customer.homePhone}` : ''}
+                      {summaryMismatch ? ' · Reconciled' : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
+                    <div className="text-right">
+                      <span
+                        className={`block font-mono text-sm font-bold tabular-nums ${
+                          netBalance < 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {formatNaira(netBalance)}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-label={`Actions for ${customer.companyName}`}
+                        aria-expanded={openActionMenuId === customer.customerId}
+                        onClick={() =>
+                          setOpenActionMenuId((id) => (id === customer.customerId ? null : customer.customerId))
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </button>
+                      {openActionMenuId === customer.customerId && (
+                        <div className="absolute right-0 z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#151F2B]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingCustomer(customer);
+                              setOpenActionMenuId(null);
+                            }}
+                            className="w-full rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            View details
+                          </button>
+                          {canRecordPayment && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                openPaymentFor(customer.customerId);
+                                setOpenActionMenuId(null);
+                              }}
+                              className="w-full rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              Record payment
+                            </button>
+                          )}
+                          {canEditCustomer && (
+                            <button
+                              type="button"
+                              onClick={() => openCustomerEdit(customer)}
+                              className="w-full rounded-lg px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              Edit account
+                            </button>
+                          )}
+                          {canDeleteCustomer && (
+                            <button
+                              type="button"
+                              disabled={!canDeleteAccountLocally(customer)}
+                              onClick={() => void handleDeleteCustomer(customer)}
+                              className="w-full rounded-lg px-3 py-1.5 text-left text-xs font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:text-slate-400 dark:text-red-400 dark:hover:bg-red-500/10 dark:disabled:text-slate-600"
+                            >
+                              Delete account
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] dark:bg-slate-800/40">
+                  <div>
+                    <span className="block text-slate-500 dark:text-slate-400">Opening</span>
+                    <span className="font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                      {formatNaira(openingAtDate)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-slate-500 dark:text-slate-400">Charges</span>
+                    <span className="font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
+                      {formatNaira(totalPurchased)}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="block text-slate-500 dark:text-slate-400">Paid</span>
+                    <span className="font-mono font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatNaira(totalPaid)}
+                    </span>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isStatementRoute && selectedCustomer && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatCard
+            label="Current / Not Due"
+            value={formatNaira(agingSummary.current)}
+            subtext="Outstanding invoice balance"
+            tone="emerald"
+            emphasizeValue
+          />
+          <StatCard
+            label="1–30 Days"
+            value={formatNaira(agingSummary.days1to30)}
+            subtext="Outstanding invoice balance"
+            tone="amber"
+            emphasizeValue={agingSummary.days1to30 > 0}
+          />
+          <StatCard
+            label="31–60 Days"
+            value={formatNaira(agingSummary.days31to60)}
+            subtext="Outstanding invoice balance"
+            tone="amber"
+            emphasizeValue={agingSummary.days31to60 > 0}
+          />
+          <StatCard
+            label="Over 60 Days"
+            value={formatNaira(agingSummary.over60)}
+            subtext="Outstanding invoice balance"
+            tone="rose"
+            emphasizeValue={agingSummary.over60 > 0}
+          />
+        </div>
+      )}
+
+      <Modal
+        open={customerDialogOpen}
+        onClose={() => {
+          if (!savingCustomer) setCustomerDialogOpen(false);
+        }}
+        eyebrow="Account Directory"
+        title={editingCustomer ? 'Edit account' : 'Add customer or vendor'}
+        subtitle="Account changes keep existing orders, payments, and calculated balances linked by account ID."
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={handleSaveCustomer} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <label className="erp-label">
+                Company / Account Name <span className="text-red-600 dark:text-red-400">Required</span>
+              </label>
+              <input
+                required
+                maxLength={120}
+                autoFocus
+                value={customerForm.companyName}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, companyName: event.target.value }))}
+                className="erp-input"
+                placeholder="Business or person name"
+              />
+            </div>
+            <div>
+              <label className="erp-label">Account Type</label>
+              <select
+                value={customerForm.partyType ?? 'customer'}
+                onChange={(event) =>
+                  setCustomerForm((form) => ({
+                    ...form,
+                    partyType: event.target.value as CustomerVendor['partyType'],
+                  }))
+                }
+                className="erp-select"
+              >
+                <option value="customer">Customer</option>
+                <option value="supplier">Vendor</option>
+                <option value="both">Customer &amp; vendor</option>
               </select>
             </div>
-            <button type="submit" disabled={savingPayment} className="w-full py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-medium rounded-lg text-sm">
-              {savingPayment ? 'Saving...' : editingPayment ? 'Update Payment' : 'Save Payment'}
-            </button>
-            {paymentError && <p role="alert" className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">{paymentError}</p>}
-            {paymentSuccess && <p role="status" className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-sm text-emerald-700">{paymentSuccess}</p>}
-          </form></div>
-        )}
+            <div>
+              <label className="erp-label">Contact Person</label>
+              <input
+                maxLength={100}
+                value={customerForm.contactPerson}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, contactPerson: event.target.value }))}
+                className="erp-input"
+                placeholder="Contact name"
+              />
+            </div>
+            <div>
+              <label className="erp-label">Business Phone</label>
+              <input
+                maxLength={40}
+                value={customerForm.businessPhone}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, businessPhone: event.target.value }))}
+                className="erp-input"
+                placeholder="Business phone"
+              />
+            </div>
+            <div>
+              <label className="erp-label">Alternative Phone</label>
+              <input
+                maxLength={40}
+                value={customerForm.homePhone}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, homePhone: event.target.value }))}
+                className="erp-input"
+                placeholder="Optional"
+              />
+            </div>
+            <div>
+              <label className="erp-label">City</label>
+              <input
+                maxLength={80}
+                value={customerForm.city}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, city: event.target.value }))}
+                className="erp-input"
+                placeholder="City"
+              />
+            </div>
+            <div>
+              <label className="erp-label">Opening Balance (₦)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={customerForm.openingBalance}
+                onChange={(event) =>
+                  setCustomerForm((form) => ({ ...form, openingBalance: Number(event.target.value) }))
+                }
+                className="erp-input tabular-nums"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                Uses the app’s existing account balance sign convention.
+              </span>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="erp-label">Address</label>
+              <textarea
+                rows={2}
+                maxLength={300}
+                value={customerForm.address}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, address: event.target.value }))}
+                className="erp-textarea"
+                placeholder="Street address"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="erp-label">Notes</label>
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={customerForm.notes}
+                onChange={(event) => setCustomerForm((form) => ({ ...form, notes: event.target.value }))}
+                className="erp-textarea"
+                placeholder="Optional notes"
+              />
+            </div>
+          </div>
 
-      {isStatementRoute && selectedCustomer && <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 className="font-semibold text-slate-800">Account Statement</h2><p className="text-xs text-slate-500">Opening balance and filtered activity through the selected period.</p></div>
-            <div className="flex flex-wrap gap-2 items-center">
+          {customerError && (
+            <p role="alert" className="erp-banner-error">
+              {customerError}
+            </p>
+          )}
+
+          <div className="flex flex-col-reverse gap-2 border-t border-slate-200 pt-4 dark:border-slate-800 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              disabled={savingCustomer}
+              onClick={() => setCustomerDialogOpen(false)}
+              className="erp-btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" disabled={savingCustomer} className="erp-btn-primary">
+              {savingCustomer ? 'Saving…' : editingCustomer ? 'Save changes' : 'Create account'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(viewingCustomer)}
+        onClose={() => setViewingCustomer(null)}
+        eyebrow="Account Details"
+        title={viewingCustomer?.companyName || ''}
+        subtitle={
+          viewingCustomer
+            ? `${
+                viewingCustomer.partyType === 'supplier'
+                  ? 'Vendor'
+                  : viewingCustomer.partyType === 'both'
+                    ? 'Customer & vendor'
+                    : 'Customer'
+              } · Account #${viewingCustomer.customerId}`
+            : undefined
+        }
+        maxWidthClass="max-w-xl"
+        footer={
+          viewingCustomer ? (
+            <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(`/customers/${viewingCustomer.customerId}/statement`);
+                  setViewingCustomer(null);
+                }}
+                className="erp-btn-secondary"
+              >
+                View statement
+              </button>
+              <div className="flex gap-2">
+                {canRecordPayment && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const customerId = viewingCustomer.customerId;
+                      setViewingCustomer(null);
+                      openPaymentFor(customerId);
+                    }}
+                    className="erp-btn-secondary"
+                  >
+                    Record payment
+                  </button>
+                )}
+                {canEditCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const customer = viewingCustomer;
+                      setViewingCustomer(null);
+                      openCustomerEdit(customer);
+                    }}
+                    className="erp-btn-primary"
+                  >
+                    Edit account
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+        {viewingCustomer && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                ['Contact Person', viewingCustomer.contactPerson],
+                ['Business Phone', viewingCustomer.businessPhone],
+                ['Alternative Phone', viewingCustomer.homePhone],
+                ['City', viewingCustomer.city],
+                ['Address', viewingCustomer.address],
+                ['Opening Balance', formatNaira(viewingCustomer.openingBalance)],
+              ].map(([label, value]) => (
+                <div key={label} className="erp-card-muted p-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+                  <p className="mt-1 break-words text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {value || '—'}
+                  </p>
+                </div>
+              ))}
+            </div>
+            {viewingCustomer.notes && (
+              <div className="erp-card-muted p-3">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Notes</p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-800 dark:text-slate-200">
+                  {viewingCustomer.notes}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean((canRecordPayment || canEditPayment) && paymentOpen)}
+        onClose={() => {
+          setPaymentOpen(false);
+          setEditingPayment(null);
+          setPaymentType('receipt');
+        }}
+        eyebrow="Settlement"
+        title={paymentType === 'refund' ? 'Record Bank Refund' : editingPayment ? 'Edit Payment' : 'Record Payment'}
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={handleAddPayment} className="space-y-4">
+          {!editingPayment && (
+            <div>
+              <label className="erp-label">Transaction type</label>
+              <select
+                value={paymentType}
+                onChange={(event) => {
+                  setPaymentType(event.target.value as 'receipt' | 'refund');
+                  setPaymentAllocations([]);
+                }}
+                className="erp-select"
+              >
+                <option value="receipt">Customer payment received</option>
+                <option value="refund">Partial refund to customer bank account</option>
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="erp-label">Customer / Vendor</label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                required
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={partyPickerOpen}
+                aria-controls="payment-party-options"
+                value={partyPickerOpen ? partySearch : selectedCustomer?.companyName || ''}
+                onFocus={() => {
+                  setPartySearch('');
+                  setPartyPickerOpen(true);
+                }}
+                onBlur={() => window.setTimeout(() => setPartyPickerOpen(false), 120)}
+                onChange={(event) => {
+                  setPartySearch(event.target.value);
+                  setSelectedCustomerId(0);
+                  setPaymentAllocations([]);
+                  setPartyPickerOpen(true);
+                }}
+                placeholder="Search by name, contact, or phone"
+                className="erp-input !pl-9"
+              />
+              {partyPickerOpen && (
+                <div
+                  id="payment-party-options"
+                  role="listbox"
+                  className="absolute inset-x-0 top-full z-40 mt-1 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#151F2B]"
+                >
+                  {filteredParties.length ? (
+                    filteredParties.map((party) => (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={selectedCustomerId === party.customerId}
+                        key={party.customerId}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setSelectedCustomerId(party.customerId);
+                          setPartySearch(party.companyName);
+                          setPartyPickerOpen(false);
+                          setPaymentAllocations([]);
+                        }}
+                        className="w-full rounded-lg px-3 py-2 text-left hover:bg-emerald-50 dark:hover:bg-emerald-500/10"
+                      >
+                        <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {party.companyName}
+                        </span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                          {party.contactPerson}
+                          {party.businessPhone || party.homePhone
+                            ? ` · ${party.businessPhone || party.homePhone}`
+                            : ''}
+                        </span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className="p-3 text-sm text-slate-500 dark:text-slate-400">
+                      No matching customers or vendors.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="erp-label">Payment Date</label>
+              <FormattedDateInput
+                required
+                aria-required="true"
+                placeholder="Choose the actual payment date"
+                value={payDate}
+                onChange={setPayDate}
+                dateFormat={dateFormat}
+                className="erp-input"
+              />
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Required · select the date the funds were received.
+              </p>
+            </div>
+            <div>
+              <label className="erp-label">Amount Paid (₦)</label>
+              <input
+                type="number"
+                required
+                min={1}
+                step="0.01"
+                value={amountPaid}
+                onChange={(e) => setAmountPaid(Number(e.target.value))}
+                className="erp-input tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-[#0F1721]">
+                <div>
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Apply across invoices{' '}
+                    <span className="font-normal text-slate-500 dark:text-slate-400">(optional)</span>
+                  </span>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Choose open invoices and enter the amount for each.
+                  </p>
+                </div>
+                <StatusBadge tone="neutral">{payableInvoices.length} open</StatusBadge>
+              </div>
+              <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto p-2 dark:divide-slate-800">
+                {payableInvoices.length === 0 ? (
+                  <p className="p-3 text-sm text-slate-500 dark:text-slate-400">
+                    Select a customer or vendor to see open invoices.
+                  </p>
+                ) : (
+                  payableInvoices.map(({ order, status }) => {
+                    const invoiceId = order.invoiceId || String(order.purchaseId);
+                    const allocation = paymentAllocations.find((item) => item.invoiceId === invoiceId);
+                    return (
+                      <div
+                        key={order.id}
+                        className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_minmax(96px,124px)] items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      >
+                        <input
+                          className="h-4 w-4 accent-emerald-600"
+                          type="checkbox"
+                          checked={Boolean(allocation)}
+                          onChange={(e) =>
+                            setPaymentAllocations((current) =>
+                              e.target.checked
+                                ? [
+                                    ...current,
+                                    { invoiceId, amount: Math.min(amountPaid || status.outstanding, status.outstanding) },
+                                  ]
+                                : current.filter((item) => item.invoiceId !== invoiceId)
+                            )
+                          }
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate font-mono font-medium text-slate-900 dark:text-slate-100">
+                            {invoiceId}
+                          </span>
+                          <span className="block truncate text-slate-500 dark:text-slate-400">
+                            {formatDisplayDate(order.recordDate, dateFormat)} · {order.orderType} · Due{' '}
+                            {formatNaira(status.outstanding)}
+                          </span>
+                        </span>
+                        {allocation ? (
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            value={allocation.amount}
+                            onChange={(e) =>
+                              setPaymentAllocations((current) =>
+                                current.map((item) =>
+                                  item.invoiceId === invoiceId ? { ...item, amount: Number(e.target.value) } : item
+                                )
+                              )
+                            }
+                            className="erp-input !py-1.5 text-right tabular-nums"
+                            aria-label={`Allocation for ${invoiceId}`}
+                          />
+                        ) : (
+                          <span className="text-right text-slate-400 dark:text-slate-500">Unselected</span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#0F1721] dark:text-slate-400">
+                <span>
+                  Allocated:{' '}
+                  <strong className="font-mono text-slate-900 dark:text-slate-100">
+                    {formatNaira(paymentAllocations.reduce((sum, allocation) => sum + allocation.amount, 0))}
+                  </strong>
+                </span>
+                <span>
+                  Payment:{' '}
+                  <strong className="font-mono text-slate-900 dark:text-slate-100">{formatNaira(amountPaid)}</strong>
+                </span>
+              </div>
+            </div>
+            <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              If no invoices are selected, the payment will remain unallocated. When selected, allocations must add up to the payment amount.
+            </p>
+          </div>
+
+          <div>
+            <label className="erp-label">Channel</label>
+            <select
+              value={paymentChannel}
+              onChange={(e) => setPaymentChannel(e.target.value)}
+              className="erp-select"
+            >
+              {(paymentMethods.length > 0 ? paymentMethods.map((m) => m.name) : ['Bank', 'Cash']).map((ch) => (
+                <option key={ch} value={ch}>
+                  {ch}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button type="submit" disabled={savingPayment} className="erp-btn-primary w-full sm:py-2">
+            {savingPayment ? 'Saving...' : editingPayment ? 'Update Payment' : 'Save Payment'}
+          </button>
+
+          {paymentError && (
+            <p role="alert" className="erp-banner-error">
+              {paymentError}
+            </p>
+          )}
+          {paymentSuccess && (
+            <p role="status" className="erp-banner-success">
+              {paymentSuccess}
+            </p>
+          )}
+        </form>
+      </Modal>
+
+      {isStatementRoute && selectedCustomer && (
+        <div className="erp-card space-y-3 sm:space-y-4 p-3.5 sm:p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Account Statement</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Opening balance and filtered activity through the selected period.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
               {!fullHistoryLoaded && (
-                <button onClick={loadFullHistory} className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-medium">
+                <button type="button" onClick={loadFullHistory} className="erp-btn-secondary col-span-2 !h-8 !px-3 !py-1 text-xs sm:col-span-1">
                   Load Full History
                 </button>
               )}
-              <FormattedDateInput aria-label="Statement start date" value={fromDate} onChange={setFromDate} dateFormat={dateFormat} className="px-2.5 py-1.5 border rounded-lg text-xs" />
-              <span className="text-xs text-slate-400">to</span>
-              <FormattedDateInput aria-label="Statement end date" value={toDate} onChange={setToDate} dateFormat={dateFormat} className="px-2.5 py-1.5 border rounded-lg text-xs" />
-              <button onClick={exportStatementExcel} className="inline-flex items-center gap-1 px-3 py-1.5 border rounded-lg text-xs hover:bg-slate-50">
-                <Download className="w-3.5 h-3.5" /> Excel
+              <FormattedDateInput
+                aria-label="Statement start date"
+                value={fromDate}
+                onChange={setFromDate}
+                dateFormat={dateFormat}
+                className="erp-input !h-8 !w-full sm:!w-auto !py-1 text-xs"
+              />
+              <FormattedDateInput
+                aria-label="Statement end date"
+                value={toDate}
+                onChange={setToDate}
+                dateFormat={dateFormat}
+                className="erp-input !h-8 !w-full sm:!w-auto !py-1 text-xs"
+              />
+              <button type="button" onClick={exportStatementExcel} className="erp-btn-secondary hidden md:inline-flex !px-3 !py-1.5 text-xs">
+                <Download className="h-3.5 w-3.5" />
+                Excel
               </button>
-              <button onClick={exportStatementPdf} className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-800 text-white rounded-lg text-xs">
-                <Download className="w-3.5 h-3.5" /> PDF
+              <button type="button" onClick={exportStatementPdf} className="erp-btn-primary hidden md:inline-flex !px-3 !py-1.5 text-xs">
+                <Download className="h-3.5 w-3.5" />
+                PDF
               </button>
             </div>
           </div>
-          <div className="overflow-x-auto max-h-96">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 sticky top-0">
+
+          <div className="hidden md:block erp-table-wrap max-h-96 overflow-y-auto">
+            <table className="erp-table">
+              <thead className="sticky top-0 z-10">
                 <tr>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Description</th>
-                  <th className="px-3 py-2 text-right">Charge / Credit</th>
-                  <th className="px-3 py-2 text-right">Payment</th>
-                  <th className="px-3 py-2 text-right">Balance</th>
+                  <th>Date</th>
+                  <th>Description</th>
+                  <th className="text-right">Charge / Credit</th>
+                  <th className="text-right">Payment</th>
+                  <th className="text-right">Balance</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody>
                 {statementRows.map((r) => (
-                    <tr key={r.sortOrder} tabIndex={r.sourceType === 'opening' ? undefined : 0} aria-label={r.sourceType === 'opening' ? 'Opening balance' : `View ${r.description} details`} onClick={() => openStatementTransaction(r)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openStatementTransaction(r); } }} className={r.sourceType === 'opening' ? '' : 'cursor-pointer hover:bg-emerald-50/60 focus:bg-emerald-50 focus:outline-none'}>
-                    <td className="px-3 py-2 whitespace-nowrap">{formatDisplayDate(r.transDate, dateFormat)}</td>
-                    <td className="px-3 py-2">{r.description}</td>
-                    <td className="px-3 py-2 text-right">{r.purchase ? formatNaira(r.purchase) : '-'}</td>
-                    <td className="px-3 py-2 text-right text-emerald-700">{r.payment ? formatNaira(r.payment) : '-'}</td>
-                    <td className={`px-3 py-2 text-right font-semibold ${r.balance < 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                  <tr
+                    key={r.sortOrder}
+                    tabIndex={r.sourceType === 'opening' ? undefined : 0}
+                    aria-label={r.sourceType === 'opening' ? 'Opening balance' : `View ${r.description} details`}
+                    onClick={() => openStatementTransaction(r)}
+                    onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        openStatementTransaction(r);
+                      }
+                    }}
+                    className={r.sourceType === 'opening' ? '' : 'cursor-pointer focus:outline-none'}
+                  >
+                    <td className="whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-300">
+                      {formatDisplayDate(r.transDate, dateFormat)}
+                    </td>
+                    <td className="text-slate-900 dark:text-slate-100">{r.description}</td>
+                    <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {r.purchase ? formatNaira(r.purchase) : '—'}
+                    </td>
+                    <td className="text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {r.payment ? formatNaira(r.payment) : '—'}
+                    </td>
+                    <td
+                      className={`text-right font-mono font-semibold tabular-nums ${
+                        r.balance < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
                       {formatNaira(r.balance)}
                     </td>
                   </tr>
@@ -728,38 +1635,451 @@ export function CustomersPaymentsPage() {
               </tbody>
             </table>
           </div>
-        </div>}
 
-      {isStatementRoute && selectedCustomer && <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b p-4"><h2 className="font-semibold text-slate-800">Payment History</h2><p className="text-xs text-slate-500">{payments.filter((payment) => payment.customerId === selectedCustomerId).length} payments recorded · select a row to view details and actions.</p></div>
-        {paymentActionMessage && <p role="status" className="mx-4 mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{paymentActionMessage}</p>}
-        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-600"><tr><th className="px-3 py-2.5">Date</th><th className="px-3 py-2.5">Reference</th><th className="px-3 py-2.5">Channel</th><th className="px-3 py-2.5">Invoice allocation</th><th className="px-3 py-2.5 text-right">Amount</th></tr></thead><tbody className="divide-y divide-slate-100">{payments.filter((payment) => payment.customerId === selectedCustomerId).sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.paymentId - b.paymentId).map((payment) => <tr key={payment.id} tabIndex={0} aria-label={`Open payment ${payment.paymentId} details`} onClick={() => setSelectedTransaction({ kind: 'payment', transaction: payment })} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedTransaction({ kind: 'payment', transaction: payment }); } }} className="cursor-pointer hover:bg-emerald-50/60 focus:bg-emerald-50 focus:outline-none"><td className="px-3 py-2.5">{formatDisplayDate(payment.paymentDate, dateFormat)}</td><td className="px-3 py-2.5">#{payment.paymentId}</td><td className="px-3 py-2.5">{payment.paymentChannel}</td><td className="px-3 py-2.5">{payment.allocations?.map((allocation) => allocation.invoiceId).join(', ') || (payment.purchaseId ? `#${payment.purchaseId}` : 'Unallocated')}</td><td className="px-3 py-2.5 text-right font-semibold">{formatNaira(payment.amountPaid)}</td></tr>)}</tbody></table></div>
-      </section>}
+          <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:hidden">
+            {statementRows.map((r) => (
+              <div
+                key={r.sortOrder}
+                onClick={() => openStatementTransaction(r)}
+                className={`p-3 ${r.sourceType === 'opening' ? 'bg-slate-50/60 dark:bg-slate-900/30' : 'cursor-pointer active:bg-slate-50 dark:active:bg-slate-800/40'}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{r.description}</p>
+                    <p className="mt-0.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {formatDisplayDate(r.transDate, dateFormat)}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p
+                      className={`font-mono text-xs font-bold tabular-nums ${
+                        r.balance < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {formatNaira(r.balance)}
+                    </p>
+                    {r.purchase ? (
+                      <p className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
+                        Chg {formatNaira(r.purchase)}
+                      </p>
+                    ) : r.payment ? (
+                      <p className="font-mono text-[11px] tabular-nums text-emerald-700 dark:text-emerald-400">
+                        Paid {formatNaira(r.payment)}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
-      {selectedTransaction && <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedTransaction(null); }} className="fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto bg-slate-950/55 p-3 sm:p-6">
-        <section role="dialog" aria-modal="true" aria-labelledby="transaction-detail-title" className="my-auto max-h-[95vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
-          {selectedOrder ? <>
-            <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b bg-white/95 p-4 backdrop-blur sm:p-6">
-              <div><p className="text-xs font-bold uppercase tracking-wider text-emerald-700">{selectedOrder.orderType === 'Return' ? 'Credit note' : selectedOrderIsPurchase ? 'Supplier transaction' : 'Customer transaction'}</p><h2 id="transaction-detail-title" className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{selectedOrder.invoiceId || `#${selectedOrder.purchaseId}`}</h2><p className="mt-1 text-sm text-slate-500">{formatDisplayDate(selectedOrder.recordDate, dateFormat)} · {selectedOrderSettlement?.status || selectedOrder.status || 'Posted'}</p></div>
-              <button type="button" aria-label="Close transaction details" onClick={() => setSelectedTransaction(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
-            </header>
-            <div className="space-y-5 p-4 sm:p-6">
-              <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">{selectedOrderIsPurchase ? 'Supplier' : 'Customer'}</p><p className="mt-1 font-semibold text-slate-900">{customers.find((customer) => customer.customerId === selectedOrder.customerId)?.companyName || 'Account not found'}</p><p className="mt-1 text-sm text-slate-500">Account #{selectedOrder.customerId ?? '—'}</p></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Transaction date · due date</p><p className="mt-1 font-semibold text-slate-900">{formatDisplayDate(selectedOrder.recordDate, dateFormat)}</p><p className="mt-1 text-sm text-slate-500">Due {formatDisplayDate(selectedOrder.dueDate || selectedOrder.recordDate, dateFormat)}</p></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Total · outstanding</p><p className="mt-1 font-semibold text-slate-900">{formatNaira(selectedOrder.totalAmount)}</p><p className="mt-1 text-sm text-amber-700">{formatNaira(selectedOrderSettlement?.outstanding ?? 0)} outstanding</p></div></div>
-              {selectedOrderSettlement && selectedOrder.orderType !== 'Return' && (selectedOrderSettlement.paid > 0.005 || selectedOrderSettlement.credits > 0.005) && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><p className="font-semibold">Invoice correction</p><p className="mt-1">This invoice has {formatNaira(selectedOrderSettlement.paid + selectedOrderSettlement.credits)} already covered. A higher corrected price makes the difference outstanding. A lower corrected price is allowed; the excess payment is retained as a customer credit of {formatNaira(selectedOrderSettlement.overpaid)}. If quantity must be reversed, use a <strong>Return/Credit Note</strong> linked to this invoice and enter the corrected quantity and price so the stock reversal and credit are documented together.</p></div>}
-              <div className="overflow-x-auto rounded-xl border border-slate-200"><table className="w-full min-w-[560px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2.5">Product / service</th><th className="px-3 py-2.5 text-right">Quantity</th><th className="px-3 py-2.5 text-right">Unit price</th><th className="px-3 py-2.5 text-right">Discount</th><th className="px-3 py-2.5 text-right">Line total</th></tr></thead><tbody className="divide-y divide-slate-100">{selectedOrder.items.map((item, index) => <tr key={`${item.productName}-${index}`}><td className="px-3 py-2.5 font-medium">{item.productName}</td><td className="px-3 py-2.5 text-right">{item.quantity.toLocaleString()}</td><td className="px-3 py-2.5 text-right">{formatNaira(item.unitPrice)}</td><td className="px-3 py-2.5 text-right">{formatNaira(item.discount)}</td><td className="px-3 py-2.5 text-right font-semibold">{formatNaira(item.totalPrice)}</td></tr>)}</tbody><tfoot className="bg-slate-50"><tr><td colSpan={4} className="px-3 py-3 text-right font-bold">Total</td><td className="px-3 py-3 text-right font-bold text-emerald-800">{formatNaira(selectedOrder.totalAmount)}</td></tr></tfoot></table></div>
-              {selectedOrder.notes && <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Notes</p><p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{selectedOrder.notes}</p></div>}
-              {selectedOrderPayments.length > 0 && <section><h3 className="mb-2 font-semibold text-slate-900">Payments linked to this transaction</h3><div className="divide-y rounded-xl border border-slate-200">{selectedOrderPayments.map((payment) => <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 p-3"><div><p className="font-medium text-slate-800">{formatDisplayDate(payment.paymentDate, dateFormat)} · {formatNaira(payment.amountPaid)}</p><p className="text-xs text-slate-500">Receipt #{String(payment.paymentId).padStart(6, '0')} · {payment.paymentChannel}</p></div><button type="button" onClick={() => setSelectedTransaction({ kind: 'payment', transaction: payment })} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">View payment details</button></div>)}</div></section>}
-              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => printOrderInvoice(selectedOrder)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Print invoice</button><button type="button" onClick={() => downloadOrderInvoiceImage(selectedOrder)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"><ImageDown className="h-4 w-4" />Download PNG</button>{canEditSelectedOrder && selectedOrder.status !== 'Cancelled' && <button type="button" onClick={() => { const base = selectedOrderIsPurchase ? '/purchases' : '/sales'; const id = selectedOrder.id; setSelectedTransaction(null); navigate(`${base}?edit=${encodeURIComponent(id)}`); }} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Edit transaction</button>}{canRecordPayment && selectedOrder.customerId != null && selectedOrder.status !== 'Cancelled' && selectedOrder.status !== 'Draft' && selectedOrder.orderType !== 'Return' && (selectedOrderSettlement?.outstanding ?? 0) > 0.005 && <button type="button" onClick={() => openPaymentForInvoice(selectedOrder)} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Record payment</button>}</div>
-            </div>
-          </> : selectedPayment && <>
-            <header className="flex items-start justify-between gap-3 border-b p-4 sm:p-6"><div><p className="text-xs font-bold uppercase tracking-wider text-blue-700">Payment details</p><h2 id="transaction-detail-title" className="mt-1 text-xl font-bold text-slate-900">Receipt #{String(selectedPayment.paymentId).padStart(6, '0')}</h2><p className="mt-1 text-sm text-slate-500">{formatDisplayDate(selectedPayment.paymentDate, dateFormat)} · {selectedPaymentSide === 'supplier' ? 'Supplier payment' : selectedPaymentSide === 'customer' ? 'Customer receipt' : 'Unclassified account payment'}</p></div><button type="button" aria-label="Close payment details" onClick={() => setSelectedTransaction(null)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button></header>
-            <div className="space-y-5 p-4 sm:p-6"><div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Account</p><p className="mt-1 font-semibold text-slate-900">{selectedPaymentAccount?.companyName || 'Account not found'}</p><p className="mt-1 text-sm text-slate-500">Account #{selectedPayment.customerId ?? '—'}</p></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Payment channel</p><p className="mt-1 font-semibold text-slate-900">{selectedPayment.paymentChannel}</p><p className="mt-1 text-sm text-slate-500">Recorded {formatDisplayDate(selectedPayment.paymentDate, dateFormat)}</p></div><div className="rounded-xl border border-slate-200 p-3"><p className="text-xs font-semibold uppercase text-slate-500">Amount</p><p className="mt-1 text-xl font-bold text-emerald-800">{formatNaira(selectedPayment.amountPaid)}</p></div></div>
-              <section className="rounded-xl border border-slate-200 p-4"><h3 className="font-semibold text-slate-900">Invoice allocation</h3>{selectedPayment.allocations?.length ? <div className="mt-2 divide-y divide-slate-100">{selectedPayment.allocations.map((allocation) => <div key={allocation.invoiceId} className="flex items-center justify-between gap-3 py-2 text-sm"><span>{allocation.invoiceId}</span><strong>{formatNaira(allocation.amount)}</strong></div>)}</div> : <p className="mt-2 text-sm text-slate-500">This payment is unallocated{selectedPayment.purchaseId ? ` · legacy transaction #${selectedPayment.purchaseId}` : ''}.</p>}</section>
-              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => printPaymentReceipt(selectedPayment)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Print receipt</button><button type="button" onClick={() => downloadPaymentReceiptImageFile(selectedPayment)} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"><ImageDown className="h-4 w-4" />Download PNG</button>{canEditPayment && <button type="button" onClick={() => { const payment = selectedPayment; setSelectedTransaction(null); openPaymentEdit(payment); }} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Edit payment</button>}{canDeletePayment && <button type="button" disabled={deletingPaymentId === selectedPayment.id} onClick={() => void handleDeletePayment(selectedPayment)} className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{deletingPaymentId === selectedPayment.id ? 'Deleting…' : 'Delete payment'}</button>}</div>
-            </div>
-          </>}
+      {isStatementRoute && selectedCustomer && (
+        <section className="erp-card overflow-hidden">
+          <div className="border-b border-slate-200 p-3.5 sm:p-4 dark:border-slate-800">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Payment History</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {payments.filter((payment) => payment.customerId === selectedCustomerId).length} payments recorded · tap an item for details.
+            </p>
+          </div>
+          {paymentActionMessage && (
+            <p role="status" className="erp-banner-warning mx-4 mt-3">
+              {paymentActionMessage}
+            </p>
+          )}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Reference</th>
+                  <th>Channel</th>
+                  <th>Invoice allocation</th>
+                  <th className="text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {payments
+                  .filter((payment) => payment.customerId === selectedCustomerId)
+                  .sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.paymentId - b.paymentId)
+                  .map((payment) => (
+                    <tr
+                      key={payment.id}
+                      tabIndex={0}
+                      aria-label={`Open payment ${payment.paymentId} details`}
+                      onClick={() => setSelectedTransaction({ kind: 'payment', transaction: payment })}
+                      onKeyDown={(event) => {
+                        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                          event.preventDefault();
+                          setSelectedTransaction({ kind: 'payment', transaction: payment });
+                        }
+                      }}
+                      className="cursor-pointer focus:outline-none"
+                    >
+                      <td className="whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-300">
+                        {formatDisplayDate(payment.paymentDate, dateFormat)}
+                      </td>
+                      <td className="font-mono font-medium text-slate-900 dark:text-slate-100">#{payment.paymentId}</td>
+                      <td className="text-slate-700 dark:text-slate-300">{payment.paymentChannel}</td>
+                      <td className="text-slate-600 dark:text-slate-400">
+                        {payment.allocations?.map((allocation) => allocation.invoiceId).join(', ') ||
+                          (payment.purchaseId ? `#${payment.purchaseId}` : 'Unallocated')}
+                      </td>
+                      <td className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatNaira(payment.amountPaid)}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 md:hidden">
+            {payments
+              .filter((payment) => payment.customerId === selectedCustomerId)
+              .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.paymentId - a.paymentId)
+              .map((payment) => (
+                <button
+                  key={payment.id}
+                  type="button"
+                  onClick={() => setSelectedTransaction({ kind: 'payment', transaction: payment })}
+                  className="flex w-full items-center justify-between gap-3 p-3 text-left active:bg-slate-50 dark:active:bg-slate-800/40"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Receipt #{payment.paymentId} · {payment.paymentChannel}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {formatDisplayDate(payment.paymentDate, dateFormat)} ·{' '}
+                      {payment.allocations?.map((allocation) => allocation.invoiceId).join(', ') ||
+                        (payment.purchaseId ? `#${payment.purchaseId}` : 'Unallocated')}
+                    </p>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                    {formatNaira(payment.amountPaid)}
+                  </span>
+                </button>
+              ))}
+          </div>
         </section>
-      </div>}
+      )}
+
+      <Modal
+        open={Boolean(selectedTransaction)}
+        onClose={() => setSelectedTransaction(null)}
+        eyebrow={
+          selectedOrder
+            ? selectedOrder.orderType === 'Return'
+              ? 'Credit note'
+              : selectedOrderIsPurchase
+                ? 'Supplier transaction'
+                : 'Customer transaction'
+            : selectedPayment
+              ? 'Payment details'
+              : undefined
+        }
+        title={
+          selectedOrder
+            ? selectedOrder.invoiceId || `#${selectedOrder.purchaseId}`
+            : selectedPayment
+              ? `Receipt #${String(selectedPayment.paymentId).padStart(6, '0')}`
+              : ''
+        }
+        subtitle={
+          selectedOrder
+            ? `${formatDisplayDate(selectedOrder.recordDate, dateFormat)} · ${selectedOrderSettlement?.status || selectedOrder.status || 'Posted'}`
+            : selectedPayment
+              ? `${formatDisplayDate(selectedPayment.paymentDate, dateFormat)} · ${
+                  selectedPaymentSide === 'supplier'
+                    ? 'Supplier payment'
+                    : selectedPaymentSide === 'customer'
+                      ? 'Customer receipt'
+                      : 'Unclassified account payment'
+                }`
+              : undefined
+        }
+        maxWidthClass="max-w-4xl"
+        zIndexClass="z-[120]"
+        footer={
+          selectedOrder ? (
+            <div className="flex w-full flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => printOrderInvoice(selectedOrder)} className="erp-btn-secondary">
+                Print invoice
+              </button>
+              <button type="button" onClick={() => downloadOrderInvoiceImage(selectedOrder)} className="erp-btn-secondary">
+                <ImageDown className="h-4 w-4" />
+                Download PNG
+              </button>
+              {canEditSelectedOrder && selectedOrder.status !== 'Cancelled' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const base = selectedOrderIsPurchase ? '/purchases' : '/sales';
+                    const id = selectedOrder.id;
+                    setSelectedTransaction(null);
+                    navigate(`${base}?edit=${encodeURIComponent(id)}`);
+                  }}
+                  className="erp-btn-primary"
+                >
+                  Edit transaction
+                </button>
+              )}
+              {canRecordPayment &&
+                selectedOrder.customerId != null &&
+                selectedOrder.status !== 'Cancelled' &&
+                selectedOrder.status !== 'Draft' &&
+                selectedOrder.orderType !== 'Return' &&
+                (selectedOrderSettlement?.outstanding ?? 0) > 0.005 && (
+                  <button
+                    type="button"
+                    onClick={() => openPaymentForInvoice(selectedOrder)}
+                    className="inline-flex items-center justify-center rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700"
+                  >
+                    Record payment
+                  </button>
+                )}
+            </div>
+          ) : selectedPayment ? (
+            <div className="flex w-full flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => printPaymentReceipt(selectedPayment)} className="erp-btn-secondary">
+                Print receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadPaymentReceiptImageFile(selectedPayment)}
+                className="erp-btn-secondary"
+              >
+                <ImageDown className="h-4 w-4" />
+                Download PNG
+              </button>
+              {canEditPayment && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const payment = selectedPayment;
+                    setSelectedTransaction(null);
+                    openPaymentEdit(payment);
+                  }}
+                  className="erp-btn-primary"
+                >
+                  Edit payment
+                </button>
+              )}
+              {canDeletePayment && (
+                <button
+                  type="button"
+                  disabled={deletingPaymentId === selectedPayment.id}
+                  onClick={() => void handleDeletePayment(selectedPayment)}
+                  className="erp-btn-danger"
+                >
+                  {deletingPaymentId === selectedPayment.id ? 'Deleting…' : 'Delete payment'}
+                </button>
+              )}
+            </div>
+          ) : undefined
+        }
+      >
+        {selectedOrder ? (
+          <div className="space-y-5">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="erp-card-muted p-3.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {selectedOrderIsPurchase ? 'Supplier' : 'Customer'}
+                </p>
+                <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {customers.find((customer) => customer.customerId === selectedOrder.customerId)?.companyName ||
+                    'Account not found'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Account #{selectedOrder.customerId ?? '—'}
+                </p>
+              </div>
+              <div className="erp-card-muted p-3.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Transaction date · due date
+                </p>
+                <p className="mt-1 font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatDisplayDate(selectedOrder.recordDate, dateFormat)}
+                </p>
+                <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                  Due {formatDisplayDate(selectedOrder.dueDate || selectedOrder.recordDate, dateFormat)}
+                </p>
+              </div>
+              <div className="erp-card-muted p-3.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Total · outstanding
+                </p>
+                <p className="mt-1 font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatNaira(selectedOrder.totalAmount)}
+                </p>
+                <p className="mt-1 font-mono text-xs font-medium text-amber-700 tabular-nums dark:text-amber-400">
+                  {formatNaira(selectedOrderSettlement?.outstanding ?? 0)} outstanding
+                </p>
+              </div>
+            </div>
+
+            {selectedOrderSettlement &&
+              selectedOrder.orderType !== 'Return' &&
+              (selectedOrderSettlement.paid > 0.005 || selectedOrderSettlement.credits > 0.005) && (
+                <div className="erp-banner-warning">
+                  <p className="font-semibold">Invoice correction</p>
+                  <p className="mt-1 leading-relaxed">
+                    This invoice has {formatNaira(selectedOrderSettlement.paid + selectedOrderSettlement.credits)}{' '}
+                    already covered. A higher corrected price makes the difference outstanding. A lower corrected price
+                    is allowed; the excess payment is retained as a customer credit of{' '}
+                    {formatNaira(selectedOrderSettlement.overpaid)}. If quantity must be reversed, use a{' '}
+                    <strong>Return/Credit Note</strong> linked to this invoice and enter the corrected quantity and
+                    price so the stock reversal and credit are documented together.
+                  </p>
+                </div>
+              )}
+
+            <div className="erp-table-wrap">
+              <table className="erp-table min-w-[540px]">
+                <thead>
+                  <tr>
+                    <th>Product / service</th>
+                    <th className="text-right">Quantity</th>
+                    <th className="text-right">Unit price</th>
+                    <th className="text-right">Discount</th>
+                    <th className="text-right">Line total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedOrder.items.map((item, index) => (
+                    <tr key={`${item.productName}-${index}`}>
+                      <td className="font-medium text-slate-900 dark:text-slate-100">{item.productName}</td>
+                      <td className="text-right tabular-nums text-slate-700 dark:text-slate-300">
+                        {item.quantity.toLocaleString()}
+                      </td>
+                      <td className="text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                        {formatNaira(item.unitPrice)}
+                      </td>
+                      <td className="text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {formatNaira(item.discount)}
+                      </td>
+                      <td className="text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatNaira(item.totalPrice)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot className="border-t border-slate-200 bg-slate-50/80 dark:border-slate-800 dark:bg-[#0F1721]">
+                  <tr>
+                    <td colSpan={4} className="px-3.5 py-3 text-right font-bold text-slate-700 dark:text-slate-300">
+                      Total
+                    </td>
+                    <td className="px-3.5 py-3 text-right font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+                      {formatNaira(selectedOrder.totalAmount)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {selectedOrder.notes && (
+              <div className="erp-card-muted p-3.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Notes
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700 dark:text-slate-300">
+                  {selectedOrder.notes}
+                </p>
+              </div>
+            )}
+
+            {selectedOrderPayments.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Payments linked to this transaction
+                </h3>
+                <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                  {selectedOrderPayments.map((payment) => (
+                    <div key={payment.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                      <div>
+                        <p className="font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                          {formatDisplayDate(payment.paymentDate, dateFormat)} ·{' '}
+                          <span className="font-mono">{formatNaira(payment.amountPaid)}</span>
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Receipt #{String(payment.paymentId).padStart(6, '0')} · {payment.paymentChannel}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTransaction({ kind: 'payment', transaction: payment })}
+                        className="erp-btn-secondary !px-3 !py-1.5 text-xs"
+                      >
+                        View payment details
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        ) : (
+          selectedPayment && (
+            <div className="space-y-5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="erp-card-muted p-3.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Account
+                  </p>
+                  <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedPaymentAccount?.companyName || 'Account not found'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Account #{selectedPayment.customerId ?? '—'}
+                  </p>
+                </div>
+                <div className="erp-card-muted p-3.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Payment channel
+                  </p>
+                  <p className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedPayment.paymentChannel}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    Recorded {formatDisplayDate(selectedPayment.paymentDate, dateFormat)}
+                  </p>
+                </div>
+                <div className="erp-card-muted p-3.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Amount
+                  </p>
+                  <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
+                    {formatNaira(selectedPayment.amountPaid)}
+                  </p>
+                </div>
+              </div>
+
+              <section className="erp-card-muted p-4">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Invoice allocation</h3>
+                {selectedPayment.allocations?.length ? (
+                  <div className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+                    {selectedPayment.allocations.map((allocation) => (
+                      <div key={allocation.invoiceId} className="flex items-center justify-between gap-3 py-2 text-sm">
+                        <span className="font-mono text-slate-800 dark:text-slate-200">{allocation.invoiceId}</span>
+                        <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatNaira(allocation.amount)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                    This payment is unallocated
+                    {selectedPayment.purchaseId ? ` · legacy transaction #${selectedPayment.purchaseId}` : ''}.
+                  </p>
+                )}
+              </section>
+            </div>
+          )
+        )}
+      </Modal>
     </div>
   );
 }

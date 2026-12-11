@@ -1,11 +1,16 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Egg } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { FarmDataProvider } from './contexts/FarmDataContext';
+import { ThemeProvider } from './contexts/ThemeContext';
+import { DialogProvider } from './contexts/DialogContext';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
 import { EmailVerificationPage } from './pages/EmailVerificationPage';
 import { EmailChangeRequestPage } from './pages/EmailChangeRequestPage';
+import { FarmOnboardingPage } from './pages/FarmOnboardingPage';
+import { FarmChooserPage } from './pages/FarmChooserPage';
 import type { PermissionKey } from './types/permissions';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
@@ -33,16 +38,37 @@ const FarmSetupPage = lazy(() => import('./pages/FarmSetupPage').then((m) => ({ 
 const AuditLogsPage = lazy(() => import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })));
 const HistoricalBatchImportPage = lazy(() => import('./pages/HistoricalBatchImportPage').then((m) => ({ default: m.HistoricalBatchImportPage })));
 
+function LoadingScreen({ label }: { label: string }) {
+  return (
+    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 p-8 text-center">
+      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 ring-1 ring-emerald-500/25 dark:text-emerald-400">
+        <Egg className="h-5 w-5 animate-pulse" />
+      </div>
+      <p className="text-sm font-medium text-slate-600 dark:text-slate-400">{label}</p>
+    </div>
+  );
+}
+
 function ProtectedRoute({ children, perm }: { children: React.ReactNode; perm?: PermissionKey }) {
-  const { user, loading, hasPerm } = useAuth();
-  if (loading) return <div className="p-8 text-center text-slate-500">Loading...</div>;
+  const {
+    user,
+    profile,
+    activeTenantId,
+    needsFarmOnboarding,
+    needsFarmSelection,
+    loading,
+    hasPerm,
+  } = useAuth();
+  if (loading) return <LoadingScreen label="Verifying session…" />;
   if (!user) return <Navigate to="/login" replace />;
+  if (needsFarmOnboarding) return <Navigate to="/onboarding" replace />;
+  if (needsFarmSelection || !activeTenantId || !profile) return <Navigate to="/farms" replace />;
   if (perm && !hasPerm(perm)) return <Navigate to="/" replace />;
   return <>{children}</>;
 }
 
 function AppRoutes() {
-  const { user, profile, loading, signingIn } = useAuth();
+  const { user, profile, activeTenantId, loading, signingIn } = useAuth();
   const [dismissedEmailRequestUid, setDismissedEmailRequestUid] = useState<string | null>(null);
 
   useEffect(() => {
@@ -66,21 +92,33 @@ function AppRoutes() {
     };
   }, []);
 
-  if (loading) return <div className="p-8 text-center text-slate-500">Initializing Farm Book Ng...</div>;
+  if (loading) return <LoadingScreen label="Initializing Farm Book Ng…" />;
   if (!signingIn && user && !user.emailVerified) return <EmailVerificationPage />;
   if (!signingIn && user && profile?.emailChangeRequest && dismissedEmailRequestUid !== user.uid) {
     return <EmailChangeRequestPage onDismiss={() => setDismissedEmailRequestUid(user.uid)} />;
   }
 
   return (
-    <Suspense fallback={<div className="p-8 text-center text-slate-500">Loading page...</div>}>
+    <Suspense fallback={<LoadingScreen label="Loading module…" />}>
       <Routes>
         <Route path="/login" element={signingIn ? <LoginPage /> : user ? <Navigate to="/" replace /> : <LoginPage />} />
+        <Route
+          path="/onboarding"
+          element={!user ? <Navigate to="/login" replace /> : <FarmOnboardingPage />}
+        />
+        <Route
+          path="/farms"
+          element={!user ? <Navigate to="/login" replace /> : <FarmChooserPage allowBack={Boolean(activeTenantId)} />}
+        />
+        <Route
+          path="/farms/new"
+          element={!user ? <Navigate to="/login" replace /> : <FarmOnboardingPage allowBack={Boolean(activeTenantId)} />}
+        />
         <Route
           path="/"
           element={
             <ProtectedRoute>
-              <Layout />
+              <Layout key={activeTenantId || 'no-tenant'} />
             </ProtectedRoute>
           }
         >
@@ -114,12 +152,16 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <FarmDataProvider>
-        <BrowserRouter>
-          <AppRoutes />
-        </BrowserRouter>
-      </FarmDataProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <DialogProvider>
+        <AuthProvider>
+          <FarmDataProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </FarmDataProvider>
+        </AuthProvider>
+      </DialogProvider>
+    </ThemeProvider>
   );
 }

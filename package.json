@@ -4,8 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "tsc -b && vite build --configLoader runner",
+    "lint": "tsc --noEmit",
     "preview": "vite preview",
     "test": "vitest run --configLoader runner",
     "test:offline-sync": "vitest run --configLoader runner src/services/offlineSync.simulation.test.ts",

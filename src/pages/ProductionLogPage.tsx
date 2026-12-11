@@ -3,17 +3,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Egg,
+  History,
+  Minus,
   Plus,
   RotateCcw,
   Scale,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useDialog } from '../contexts/DialogContext';
 import { useFarmData } from '../contexts/FarmDataContext';
+import { PageHeader } from '../components/ui/PageHeader';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { EmptyState } from '../components/ui/EmptyState';
 import { deleteDailyRecord, getDailyRecordsByBatch, saveDailyRecord } from '../services/firestoreService';
 import type {
   BodyWeightSample,
@@ -60,10 +68,95 @@ const COLLECTION_PRESETS = [
   { label: 'Evening', time: '17:00' },
 ];
 
+const EVENT_TYPE_OPTIONS: Array<{
+  value: MortalityLogEntry['eventType'];
+  label: string;
+  activeClass: string;
+}> = [
+  {
+    value: 'mortality',
+    label: 'Mortality',
+    activeClass: 'border-red-500 bg-red-600 text-white dark:border-red-500 dark:bg-red-600',
+  },
+  {
+    value: 'culled',
+    label: 'Culled',
+    activeClass: 'border-amber-500 bg-amber-600 text-white dark:border-amber-500 dark:bg-amber-600',
+  },
+  {
+    value: 'lab',
+    label: 'Lab',
+    activeClass: 'border-violet-500 bg-violet-600 text-white dark:border-violet-500 dark:bg-violet-600',
+  },
+  {
+    value: 'sold',
+    label: 'Sold',
+    activeClass: 'border-sky-500 bg-sky-600 text-white dark:border-sky-500 dark:bg-sky-600',
+  },
+];
+
+interface TouchStepperProps {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  onChange: (next: number) => void;
+  accentClass?: string;
+}
+
+function TouchStepper({ label, value, min = 0, max, onChange, accentClass = '' }: TouchStepperProps) {
+  const canDecrement = value > min;
+  const canIncrement = max === undefined || value < max;
+
+  return (
+    <div className="min-w-0">
+      <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        {label}
+      </span>
+      <div className={`flex h-9 items-stretch overflow-hidden rounded-lg border border-slate-300 bg-white dark:border-slate-700 dark:bg-[#0F1721] ${accentClass}`}>
+        <button
+          type="button"
+          aria-label={`Decrease ${label}`}
+          disabled={!canDecrement}
+          onClick={() => onChange(Math.max(min, value - 1))}
+          className="flex w-9 shrink-0 items-center justify-center border-r border-slate-200 text-slate-600 transition active:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:active:bg-slate-800"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+        <input
+          type="number"
+          inputMode="numeric"
+          aria-label={label}
+          min={min}
+          max={max}
+          value={value}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => {
+            const raw = Math.floor(Number(e.target.value) || 0);
+            const clamped = max !== undefined ? Math.min(max, Math.max(min, raw)) : Math.max(min, raw);
+            onChange(clamped);
+          }}
+          className="min-w-0 flex-1 bg-transparent px-1 text-center text-sm font-bold text-slate-900 tabular-nums focus:outline-none dark:text-slate-100"
+        />
+        <button
+          type="button"
+          aria-label={`Increase ${label}`}
+          disabled={!canIncrement}
+          onClick={() => onChange(max !== undefined ? Math.min(max, value + 1) : value + 1)}
+          className="flex w-9 shrink-0 items-center justify-center border-l border-slate-200 text-slate-600 transition active:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:active:bg-slate-800"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ProductionLogPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { profile, hasPerm, hasUnitAccess } = useAuth();
+  const { confirm } = useDialog();
   const {
     batches: allBatches,
     recentRecords: allRecords,
@@ -118,6 +211,7 @@ export function ProductionLogPage() {
   }, [farmConfig]);
 
   const [activeTab, setActiveTab] = useState<EntryTab>('eggs');
+  const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -142,31 +236,49 @@ export function ProductionLogPage() {
   const [medicationUsage, setMedicationUsage] = useState<MedicationUsageItem[]>([]);
   const [draftRestored, setDraftRestored] = useState(false);
 
-  const draftKey = profile ? `farmbookng_prod_draft_${profile.uid}` : null;
+  const draftKey = profile?.tenantId ? `farmbookng_prod_draft_${profile.tenantId}_${profile.uid}` : null;
 
-  // Restore draft on mount (#13)
+  // Restore draft on mount or tenant switch (#13)
   useEffect(() => {
+    setBatchHistory([]);
+    setBatchHistoryLoadedFor('');
     if (!draftKey) return;
     try {
       const raw = localStorage.getItem(draftKey);
       if (raw) {
         const d = JSON.parse(raw);
-        if (d.batchId) setBatchId(d.batchId);
+        setBatchId(d.batchId || searchParams.get('batchId') || '');
         if (d.recordDate) setRecordDate(d.recordDate);
-        if (d.editingId !== undefined) setEditingId(d.editingId);
-        if (d.actualFlockCount !== undefined && d.actualFlockCount !== null) setActualFlockCount(Math.max(0, Number(d.actualFlockCount) || 0));
-        if (d.waterIntakeLiters !== undefined) setWaterIntakeLiters(d.waterIntakeLiters);
-        if (d.temperatureC !== undefined) setTemperatureC(d.temperatureC);
-        if (d.humidity !== undefined) setHumidity(d.humidity);
-        if (d.dayLengthMin !== undefined) setDayLengthMin(d.dayLengthMin);
-        if (d.notes !== undefined) setNotes(d.notes);
-        if (Array.isArray(d.collections)) setCollections(d.collections);
-        if (Array.isArray(d.mortalityLogs)) setMortalityLogs(d.mortalityLogs);
-        if (d.weightUnit) setWeightUnit(d.weightUnit);
-        if (Array.isArray(d.bodyWeightSamples)) setBodyWeightSamples(d.bodyWeightSamples);
-        if (Array.isArray(d.feedUsage)) setFeedUsage(d.feedUsage);
-        if (Array.isArray(d.medicationUsage)) setMedicationUsage(d.medicationUsage);
+        setEditingId(d.editingId !== undefined ? d.editingId : null);
+        setActualFlockCount(d.actualFlockCount !== undefined && d.actualFlockCount !== null ? Math.max(0, Number(d.actualFlockCount) || 0) : 0);
+        setWaterIntakeLiters(d.waterIntakeLiters ?? 0);
+        setTemperatureC(d.temperatureC ?? 0);
+        setHumidity(d.humidity ?? 0);
+        setDayLengthMin(d.dayLengthMin ?? 0);
+        setNotes(d.notes ?? '');
+        setCollections(Array.isArray(d.collections) ? d.collections : []);
+        setMortalityLogs(Array.isArray(d.mortalityLogs) ? d.mortalityLogs : []);
+        setWeightUnit(d.weightUnit === 'g' ? 'g' : 'kg');
+        setBodyWeightSamples(Array.isArray(d.bodyWeightSamples) ? d.bodyWeightSamples : []);
+        setFeedUsage(Array.isArray(d.feedUsage) ? d.feedUsage : []);
+        setMedicationUsage(Array.isArray(d.medicationUsage) ? d.medicationUsage : []);
         setDraftRestored(true);
+      } else {
+        setBatchId(searchParams.get('batchId') || '');
+        setEditingId(null);
+        setActualFlockCount(0);
+        setWaterIntakeLiters(0);
+        setTemperatureC(0);
+        setHumidity(0);
+        setDayLengthMin(0);
+        setNotes('');
+        setCollections([]);
+        setMortalityLogs([]);
+        setWeightUnit('kg');
+        setBodyWeightSamples([]);
+        setFeedUsage([]);
+        setMedicationUsage([]);
+        setDraftRestored(false);
       }
     } catch {
       // Ignore corrupt draft
@@ -248,25 +360,25 @@ export function ProductionLogPage() {
   const selectedBatch = authorizedBatches.find((b) => b.batchId === batchId);
   const isBatchClosed = Boolean(selectedBatch && !selectedBatch.active);
 
-  // Load only the selected batch's history for the flock balance. Loading all
-  // daily records plus every order and payment just to calculate one batch was
-  // causing thousands of unrelated Firestore reads on page entry.
+  const activeTenantId = profile?.tenantId ?? '';
+  const historyKey = activeTenantId && batchId ? `${activeTenantId}:${batchId}` : '';
+
   useEffect(() => {
-    if (!batchId || batchHistoryLoadedFor === batchId) return;
+    if (!batchId || !historyKey || batchHistoryLoadedFor === historyKey) return;
     let cancelled = false;
     getDailyRecordsByBatch(batchId).then((rows) => {
       if (!cancelled) {
         setBatchHistory(rows);
-        setBatchHistoryLoadedFor(batchId);
+        setBatchHistoryLoadedFor(historyKey);
       }
     }).catch((err) => {
       if (!cancelled) setError(userFriendlyError(err, 'load this batch history'));
     });
     return () => { cancelled = true; };
-  }, [batchId, batchHistoryLoadedFor]);
+  }, [batchId, historyKey, batchHistoryLoadedFor]);
 
   const flockHistory = useMemo(() => {
-    if (batchHistoryLoadedFor !== batchId) return records;
+    if (!historyKey || batchHistoryLoadedFor !== historyKey) return records;
     const byId = new Map(records.map((record) => [record.id, record]));
     batchHistory.forEach((record) => byId.set(record.id, record));
     return [...byId.values()];
@@ -321,7 +433,6 @@ export function ProductionLogPage() {
     };
   }, [selectedBatch, recordDate, openingBalanceForSelectedDate, consolidated, targets]);
 
-  // Balance immediately before the selected day, plus the selected day's live entries.
   const bookBalanceAfterDailyEvents =
     openingBalanceForSelectedDate -
     mortalitySummary.totalMortality -
@@ -338,13 +449,13 @@ export function ProductionLogPage() {
 
   const minSampleRequired = requiredSampleBirds(Math.max(0, liveActualTotal));
 
-  function addCollection() {
-    const preset = shiftPresets[collections.length % shiftPresets.length];
+  function addCollection(presetOverride?: { label: string; time: string }) {
+    const preset = presetOverride ?? shiftPresets[collections.length % shiftPresets.length];
     setCollections([
       ...collections,
       {
         collectionId: makeId(),
-        label: collections.length < 3 ? preset.label : `Collection ${collections.length + 1}`,
+        label: presetOverride ? preset.label : (collections.length < 3 ? preset.label : `Collection ${collections.length + 1}`),
         collectionTime: preset.time,
         cratesProduced: 0,
         piecesProduced: 0,
@@ -365,16 +476,19 @@ export function ProductionLogPage() {
     updated.piecesProduced = Math.min(29, Math.max(0, Math.floor(updated.piecesProduced || 0)));
     updated.crackedProduced = Math.max(0, Math.floor(updated.crackedProduced || 0));
     updated.damagedProduced = Math.max(0, Math.floor(updated.damagedProduced || 0));
+    if (patch.eggWeight !== undefined) {
+      updated.eggWeight = patch.eggWeight === null || Number.isNaN(patch.eggWeight) ? null : Math.max(0, patch.eggWeight);
+    }
     next[idx] = updated;
     setCollections(next);
   }
 
-  function addMortalityEntry() {
+  function addMortalityEntry(eventType: MortalityLogEntry['eventType'] = 'mortality') {
     setMortalityLogs([
       ...mortalityLogs,
       {
         entryId: makeId(),
-        eventType: 'mortality',
+        eventType,
         count: 1,
         period: periodOptions[0] || 'Morning',
         reason: reasonOptions.includes('Unknown') ? 'Unknown' : reasonOptions[0] || 'Unknown',
@@ -563,9 +677,6 @@ export function ProductionLogPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  // Selecting a batch/date loads its saved record automatically. A date with
-  // no record starts a clean entry, while an in-progress form is left alone
-  // until the selection itself changes.
   useEffect(() => {
     if (draftRestored) return;
     const selectionKey = `${batchId}\u0000${recordDate}`;
@@ -621,7 +732,6 @@ export function ProductionLogPage() {
       return;
     }
 
-    // Strict stock over-usage guard (accounting for any qty already saved in this record)
     const feedUsageByLot = new Map<string, number>();
     feedUsage.forEach((usage) => {
       if (usage.productUniqueId && usage.bagUsed > 0) feedUsageByLot.set(usage.productUniqueId, (feedUsageByLot.get(usage.productUniqueId) ?? 0) + usage.bagUsed);
@@ -676,7 +786,14 @@ export function ProductionLogPage() {
       const currentTotals = byType(feedUsage);
       const types = new Set([...previousTotals.keys(), ...currentTotals.keys()]);
       const changed = [...types].some((type) => Math.abs((previousTotals.get(type) ?? 0) - (currentTotals.get(type) ?? 0)) > 0.01);
-      if (changed && !window.confirm('Today’s feed type or total differs from the previous production date. Do you want to proceed with this feed entry?')) return;
+      if (changed) {
+        const proceed = await confirm({
+          title: 'Feed Difference Detected',
+          message: 'Today’s feed type or total differs from the previous production date. Do you want to proceed with this feed entry?',
+          confirmLabel: 'Proceed & Save',
+        });
+        if (!proceed) return;
+      }
     }
 
     setSaving(true);
@@ -686,7 +803,6 @@ export function ProductionLogPage() {
         : Math.max(0, ...records.map((r) => r.dailyRecordId)) + 1;
       const docId = targetExisting ? targetExisting.id : String(nextDailyId);
 
-      // Users without approve permission save as 'pending' (#3)
       const approvalStatus: 'pending' | 'approved' = canApprove ? 'approved' : 'pending';
       const resolvedUnitId =
         selectedBatch?.unitId ??
@@ -750,73 +866,104 @@ export function ProductionLogPage() {
   }
 
   const selectionStatus = existingForSelection ? existingForSelection.approvalStatus ?? 'approved' : 'new';
+  const totalFeedBags = feedUsage.reduce((sum, item) => sum + (item.bagUsed || 0), 0);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Daily Production & Egg Collections</h1>
-          <p className="text-sm text-slate-500">Choose a flock and date, enter the day’s production, then save. Drafts are saved on this device.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => navigate(`/production/history${batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''}`)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50"
-          >
-            History ({selectedBatchRecords.length})
-          </button>
-          {(draftRestored || editingId) && (
-            <button
-              type="button"
-              onClick={resetForm}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-slate-300 rounded-lg bg-white hover:bg-slate-50"
-            >
-              <RotateCcw className="w-4 h-4" /> {editingId ? 'New Entry' : 'Discard Draft'}
-            </button>
-          )}
-        </div>
+    <div className="space-y-4 sm:space-y-6">
+      {/* Desktop Header */}
+      <div className="hidden sm:block">
+        <PageHeader
+          eyebrow="Daily Operations"
+          title="Daily Production & Egg Collections"
+          description="Choose a flock and date, enter the day’s production, then save. Drafts are saved on this device."
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => navigate(`/production/history${batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''}`)}
+                className="erp-btn-secondary tabular-nums"
+              >
+                <History className="h-4 w-4" /> History ({selectedBatchRecords.length})
+              </button>
+              {(draftRestored || editingId) && (
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="erp-btn-secondary"
+                >
+                  <RotateCcw className="h-4 w-4" /> {editingId ? 'New Entry' : 'Discard Draft'}
+                </button>
+              )}
+            </>
+          }
+        />
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 font-medium">
+        <div role="alert" className="erp-banner-error font-medium">
           {error}
         </div>
       )}
 
       {isBatchClosed && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-800 font-medium">
-          Batch <strong>{batchId}</strong> is closed. Editing is locked — reopen it in Flocks & Batches to make changes.
+        <div className="erp-banner-warning font-medium">
+          Batch <strong>{batchId}</strong> is closed. Editing is locked — reopen it in Flocks &amp; Batches to make changes.
         </div>
       )}
 
       {(canCreate || canEdit) && (
-        <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-sm">
-          <div className="p-3 sm:p-5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 md:grid-cols-12 gap-2 sm:gap-4 items-end">
-            <div className="min-w-0 md:col-span-4">
-              <label className="block text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-                Active batch
-              </label>
+        <form onSubmit={handleSave} className="erp-card">
+          {/* Frozen Mobile Pen Selector Bar */}
+          <div className="sticky top-13 z-20 rounded-t-[0.875rem] border-b border-slate-200 bg-slate-50/95 px-3 py-2 backdrop-blur dark:border-slate-800 dark:bg-[#0F1721]/95 md:hidden">
+            {activeBatches.length <= 10 ? (
+              <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1" role="group" aria-label="Active flock batches">
+                {activeBatches.map((b) => {
+                  const active = b.batchId === batchId;
+                  return (
+                    <button
+                      key={b.batchId}
+                      type="button"
+                      onClick={() => { setDraftRestored(false); setError(''); setBatchId(b.batchId); }}
+                      aria-pressed={active}
+                      className={`h-8 shrink-0 rounded-lg border px-2.5 text-xs font-semibold transition ${
+                        active
+                          ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs dark:border-emerald-500 dark:bg-emerald-600'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-200'
+                      }`}
+                    >
+                      {extractPenFromBatchId(b.batchId)}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
               <select
                 required
+                aria-label="Active batch"
                 value={batchId}
                 onChange={(e) => { setDraftRestored(false); setError(''); setBatchId(e.target.value); }}
-                className="w-full min-w-0 truncate px-2 sm:px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-medium focus:ring-2 focus:ring-emerald-600 outline-none"
+                className="erp-select h-9 text-xs font-semibold"
               >
                 {activeBatches.map((b) => (
-                  <option key={b.batchId} value={b.batchId} title={b.batchId}>
+                  <option key={b.batchId} value={b.batchId}>
                     {extractPenFromBatchId(b.batchId)}
                   </option>
                 ))}
               </select>
-            </div>
+            )}
+          </div>
 
-            <div className="min-w-0 md:col-span-3">
-              <label className="block text-[10px] sm:text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-                Production date
-              </label>
-              <div className="flex min-w-0 items-stretch gap-1">
-                <button type="button" aria-label="Previous day" title="Previous day" onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, -1)); }} className="shrink-0 rounded-lg border border-slate-300 bg-white px-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 sm:px-2">
+          {/* Context Switcher: Date + Live Day Status */}
+          <div className="space-y-2.5 border-b border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-[#0F1721] sm:p-5 md:rounded-t-[0.875rem]">
+            {/* Mobile: Date Stepper + Slim Flock & Status Line */}
+            <div className="space-y-2 md:hidden">
+              <div className="flex items-stretch gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Previous day"
+                  onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, -1)); }}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 active:bg-slate-100 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-200"
+                >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
                 <div className="relative min-w-0 flex-1">
@@ -826,243 +973,558 @@ export function ProductionLogPage() {
                     aria-label="Production date"
                     value={recordDate}
                     onChange={(e) => { setDraftRestored(false); setError(''); setRecordDate(e.target.value); }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setDraftRestored(false);
-                        setError('');
-                        setRecordDate((date) => shiftIsoDate(date, e.key === 'ArrowUp' ? 1 : -1));
-                      }
-                    }}
-                    className="w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2.5 text-xs font-medium text-transparent caret-transparent outline-none focus:ring-2 focus:ring-emerald-600 sm:px-3 sm:text-sm"
+                    className="erp-input h-9 w-full px-2.5 text-xs font-semibold text-transparent caret-transparent"
                   />
-                  <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2 flex items-center pr-8 text-xs font-medium text-slate-900 sm:left-3 sm:text-sm">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center pr-8 text-xs font-bold text-slate-900 tabular-nums dark:text-slate-100"
+                  >
                     {formatDisplayDate(recordDate, dateFormat)}
                   </span>
                 </div>
-                <button type="button" aria-label="Next day" title="Next day" onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, 1)); }} className="shrink-0 rounded-lg border border-slate-300 bg-white px-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800 sm:px-2">
+                <button
+                  type="button"
+                  aria-label="Next day"
+                  onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, 1)); }}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 active:bg-slate-100 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-200"
+                >
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
-            </div>
 
-            {dateSequenceError && <p role="alert" className="col-span-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 md:col-span-7">Next record date for this flock: <strong>{formatDisplayDate(expectedNextDate, dateFormat)}</strong></p>}
-
-            <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_minmax(8rem,0.8fr)] gap-2 md:col-span-5">
-              <div className="flex min-h-[76px] flex-col justify-center gap-1 bg-white px-3 py-2 rounded-xl border border-slate-200">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-500">Day Status:</span>
-                  {selectionStatus === 'new' && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
-                      Not Yet Recorded
-                    </span>
+              {/* Slim Mobile Flock, Status & Quick Links Line */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-[#131C26]">
+                <div className="flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                  <strong className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    {displayedActualFlock.toLocaleString()}
+                  </strong>
+                  <span>birds</span>
+                  {previewMetrics && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-600">·</span>
+                      <span className="tabular-nums">{previewMetrics.age}w</span>
+                    </>
                   )}
+                  {selectionStatus === 'new' && <StatusBadge tone="neutral">New</StatusBadge>}
                   {selectionStatus === 'pending' && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
-                      <Clock className="w-3 h-3" /> Pending Approval
-                    </span>
+                    <StatusBadge tone="warning">
+                      <Clock className="h-3 w-3" /> Pending
+                    </StatusBadge>
                   )}
                   {selectionStatus === 'approved' && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-                      <CheckCircle2 className="w-3 h-3" /> Approved
-                    </span>
+                    <StatusBadge tone="success">
+                      <CheckCircle2 className="h-3 w-3" /> Approved
+                    </StatusBadge>
                   )}
                 </div>
-                {previewMetrics && (
-                  <p className="text-xs text-slate-600">Flock age: <strong>{previewMetrics.age} weeks</strong></p>
-                )}
-              </div>
-              <div className="flex min-h-[76px] flex-col justify-center rounded-xl bg-emerald-800 px-3 py-2 text-white">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">Actual flock</span>
-                <span className="text-2xl font-bold leading-tight">{displayedActualFlock.toLocaleString()}</span>
-                <span className="text-[10px] text-emerald-100">birds on selected date</span>
+                <div className="flex items-center gap-1.5">
+                  {(draftRestored || editingId) && (
+                    <button
+                      type="button"
+                      onClick={resetForm}
+                      aria-label={editingId ? 'Reset entry' : 'Discard draft'}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-[#0F1721] dark:text-slate-200"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{editingId ? 'Reset' : 'Discard'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/production/history${batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''}`)}
+                    aria-label={`View history (${selectedBatchRecords.length} records)`}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 tabular-nums dark:border-slate-700 dark:bg-[#0F1721] dark:text-slate-200"
+                  >
+                    <History className="h-3 w-3" />
+                    <span>{selectedBatchRecords.length}</span>
+                  </button>
+                </div>
               </div>
             </div>
+
+            {/* Desktop Header Row (md+) */}
+            <div className="hidden items-end gap-4 md:grid md:grid-cols-12">
+              <div className="min-w-0 md:col-span-4">
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Active batch
+                </label>
+                <select
+                  required
+                  value={batchId}
+                  onChange={(e) => { setDraftRestored(false); setError(''); setBatchId(e.target.value); }}
+                  className="erp-select h-10 min-w-0 truncate px-3 text-sm font-medium"
+                >
+                  {activeBatches.map((b) => (
+                    <option key={b.batchId} value={b.batchId} title={b.batchId}>
+                      {extractPenFromBatchId(b.batchId)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="min-w-0 md:col-span-3">
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Production date
+                </label>
+                <div className="flex min-w-0 items-stretch gap-1">
+                  <button
+                    type="button"
+                    aria-label="Previous day"
+                    title="Previous day"
+                    onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, -1)); }}
+                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-slate-600 transition hover:bg-emerald-50 hover:text-emerald-800 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-300 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <div className="relative min-w-0 flex-1">
+                    <input
+                      type="date"
+                      required
+                      aria-label="Production date"
+                      value={recordDate}
+                      onChange={(e) => { setDraftRestored(false); setError(''); setRecordDate(e.target.value); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setDraftRestored(false);
+                          setError('');
+                          setRecordDate((date) => shiftIsoDate(date, e.key === 'ArrowUp' ? 1 : -1));
+                        }
+                      }}
+                      className="erp-input h-10 w-full min-w-0 px-3 text-sm font-medium text-transparent caret-transparent"
+                    />
+                    <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 flex items-center pr-8 text-sm font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                      {formatDisplayDate(recordDate, dateFormat)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Next day"
+                    title="Next day"
+                    onClick={() => { setDraftRestored(false); setError(''); setRecordDate((date) => shiftIsoDate(date, 1)); }}
+                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-slate-600 transition hover:bg-emerald-50 hover:text-emerald-800 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-300 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(8rem,0.8fr)] gap-2 md:col-span-5">
+                <div className="flex min-h-[76px] flex-col justify-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700/80 dark:bg-[#131C26]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500 dark:text-slate-400">Day Status:</span>
+                    {selectionStatus === 'new' && <StatusBadge tone="neutral">Not Yet Recorded</StatusBadge>}
+                    {selectionStatus === 'pending' && (
+                      <StatusBadge tone="warning">
+                        <Clock className="h-3 w-3" /> Pending Approval
+                      </StatusBadge>
+                    )}
+                    {selectionStatus === 'approved' && (
+                      <StatusBadge tone="success">
+                        <CheckCircle2 className="h-3 w-3" /> Approved
+                      </StatusBadge>
+                    )}
+                  </div>
+                  {previewMetrics && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Flock age: <strong className="tabular-nums text-slate-900 dark:text-slate-100">{previewMetrics.age} weeks</strong>
+                    </p>
+                  )}
+                </div>
+                <div className="flex min-h-[76px] flex-col justify-center rounded-xl bg-gradient-to-br from-emerald-800 to-emerald-950 px-3 py-2 text-white shadow-sm ring-1 ring-emerald-500/20">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-100">Actual flock</span>
+                  <span className="text-2xl font-bold leading-tight tabular-nums">{displayedActualFlock.toLocaleString()}</span>
+                  <span className="text-[10px] text-emerald-100/85">birds on selected date</span>
+                </div>
+              </div>
+            </div>
+
+            {dateSequenceError && (
+              <div
+                role="alert"
+                className="erp-banner-warning flex flex-col gap-2 px-3 py-2 text-xs font-medium sm:flex-row sm:items-center sm:justify-between"
+              >
+                <span>
+                  Next consecutive date for this flock: <strong>{formatDisplayDate(expectedNextDate, dateFormat)}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftRestored(false);
+                    setError('');
+                    setRecordDate(expectedNextDate);
+                  }}
+                  className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg bg-amber-600 px-3 text-xs font-bold text-white transition hover:bg-amber-700"
+                >
+                  Jump to {formatDisplayDate(expectedNextDate, dateFormat)}
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* KPI Strip */}
-          <div className="grid grid-cols-3 gap-2 border-b border-amber-100 bg-amber-50/50 px-3 py-3 text-center sm:grid-cols-4 sm:gap-3 sm:px-5 sm:py-3.5 lg:grid-cols-7">
-            <div className="rounded-lg border border-amber-100 bg-white p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Collections</p>
-              <p className="text-sm font-bold text-slate-900 sm:text-base">{collections.length}</p>
+          {/* Mobile Compact Expandable Summary Strip */}
+          <div className="border-b border-slate-200 bg-slate-50/50 px-3 py-1.5 dark:border-slate-800 dark:bg-[#0D141D] md:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileSummaryOpen((open) => !open)}
+              aria-expanded={mobileSummaryOpen}
+              className="flex min-h-[34px] w-full items-center justify-between gap-2 rounded-lg text-left"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span>
+                  <span className="text-slate-500 dark:text-slate-400">Saleable: </span>
+                  <strong className="font-bold text-emerald-700 tabular-nums dark:text-emerald-300">
+                    {formatCrates(consolidated.saleableEggs)}
+                  </strong>
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>
+                  <span className="text-slate-500 dark:text-slate-400">HDP: </span>
+                  <strong className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    {previewMetrics ? `${(previewMetrics.actualHdp * 100).toFixed(1)}%` : '-'}
+                  </strong>
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>
+                  <span className="text-slate-500 dark:text-slate-400">Losses: </span>
+                  <strong className={`font-bold tabular-nums ${mortalitySummary.totalLosses > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-900 dark:text-slate-100'}`}>
+                    {mortalitySummary.totalLosses}
+                  </strong>
+                </span>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                {mobileSummaryOpen ? 'Hide' : 'Totals'}
+                {mobileSummaryOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </span>
+            </button>
+
+            {mobileSummaryOpen && (
+              <div className="mt-2 grid grid-cols-3 gap-2 border-t border-slate-200 pt-2.5 text-center dark:border-slate-800">
+                <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Collections</p>
+                  <p className="text-sm font-bold text-slate-900 tabular-nums dark:text-slate-100">{collections.length}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Cracked</p>
+                  <p className="text-sm font-bold text-amber-700 tabular-nums dark:text-amber-400">{consolidated.crackedProduced}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Damaged</p>
+                  <p className="text-sm font-bold text-red-600 tabular-nums dark:text-red-400">{consolidated.damagedProduced ?? 0}</p>
+                </div>
+                <div className="rounded-lg border border-red-200 bg-red-50 p-2 dark:border-red-500/25 dark:bg-red-500/10">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Rejected</p>
+                  <p className="text-sm font-bold text-red-700 tabular-nums dark:text-red-300">{consolidated.rejectedEggs}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Gross eggs</p>
+                  <p className="text-sm font-bold text-slate-900 tabular-nums dark:text-slate-100">{consolidated.grossEggs.toLocaleString()}</p>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">Feed (bags)</p>
+                  <p className="text-sm font-bold text-emerald-800 tabular-nums dark:text-emerald-300">{totalFeedBags.toFixed(1)}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop KPI Strip */}
+          <div className="hidden grid-cols-7 gap-3 border-b border-slate-200 bg-slate-50/50 px-5 py-3.5 text-center dark:border-slate-800 dark:bg-[#0D141D] md:grid">
+            <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Collections</p>
+              <p className="text-base font-bold text-slate-900 tabular-nums dark:text-slate-100">{collections.length}</p>
             </div>
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Saleable eggs</p>
-              <p className="text-xs font-bold text-emerald-800 sm:text-base">
-                {formatCrates(consolidated.saleableEggs)} <span className="text-[9px] font-medium sm:text-xs">({consolidated.saleableEggs})</span>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Saleable eggs</p>
+              <p className="text-base font-bold text-emerald-800 tabular-nums dark:text-emerald-300">
+                {formatCrates(consolidated.saleableEggs)} <span className="text-xs font-medium">({consolidated.saleableEggs})</span>
               </p>
             </div>
-            <div className="rounded-lg border border-amber-100 bg-white p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Cracked</p>
-              <p className="text-sm font-bold text-amber-700 sm:text-base">{consolidated.crackedProduced}</p>
+            <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Cracked</p>
+              <p className="text-base font-bold text-amber-700 tabular-nums dark:text-amber-400">{consolidated.crackedProduced}</p>
             </div>
-            <div className="rounded-lg border border-amber-100 bg-white p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Damaged</p>
-              <p className="text-sm font-bold text-red-600 sm:text-base">{consolidated.damagedProduced ?? 0}</p>
+            <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Damaged</p>
+              <p className="text-base font-bold text-red-600 tabular-nums dark:text-red-400">{consolidated.damagedProduced ?? 0}</p>
             </div>
-            <div className="rounded-lg border border-red-200 bg-red-50 p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Total rejected</p>
-              <p className="text-sm font-bold text-red-700 sm:text-base">{consolidated.rejectedEggs}</p>
+            <div className="rounded-lg border border-red-200 bg-red-50 p-2 dark:border-red-500/25 dark:bg-red-500/10">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Total rejected</p>
+              <p className="text-base font-bold text-red-700 tabular-nums dark:text-red-300">{consolidated.rejectedEggs}</p>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-white p-1.5 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Gross collected</p>
-              <p className="text-sm font-bold text-slate-900 sm:text-base">{consolidated.grossEggs.toLocaleString()}</p>
+            <div className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-[#131C26]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Gross collected</p>
+              <p className="text-base font-bold text-slate-900 tabular-nums dark:text-slate-100">{consolidated.grossEggs.toLocaleString()}</p>
             </div>
-            <div className="col-span-3 rounded-lg border border-emerald-200 bg-white p-1.5 sm:col-span-1 sm:p-2">
-              <p className="text-[9px] leading-tight text-slate-500 sm:text-[11px]">Gross HDP %</p>
-              <p className="text-sm font-bold text-emerald-800 sm:text-base">
+            <div className="rounded-lg border border-emerald-200 bg-white p-2 dark:border-emerald-500/25 dark:bg-[#131C26]">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Gross HDP %</p>
+              <p className="text-base font-bold text-emerald-800 tabular-nums dark:text-emerald-400">
                 {previewMetrics ? `${(previewMetrics.actualHdp * 100).toFixed(1)}%` : '-'}
               </p>
             </div>
           </div>
 
-          {/* Section Tabs */}
-          <div role="tablist" aria-label="Production entry sections" className="sticky top-[3.25rem] z-20 flex gap-1 overflow-x-auto border-b border-slate-200 bg-white/95 px-3 shadow-sm backdrop-blur sm:px-5 md:top-0">
+          {/* Section Tabs (In-flow on mobile to avoid stacked sticky headers; sticky below desktop header on md+) */}
+          <div
+            role="tablist"
+            aria-label="Production entry sections"
+            className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-[#121A24] sm:px-5 md:sticky md:top-14 md:z-20 md:bg-white/95 md:backdrop-blur md:dark:bg-[#121A24]/95"
+          >
             {(
               [
-                ['eggs', 'Egg Collections', collections.length],
-                ['mortality', 'Flock Events', mortalityLogs.length],
-                ['bodyweight', 'Body Weight', bodyWeightSamples.length],
-                ['flock', 'Environment', null],
-                ['inputs', 'Feed & Medication', feedUsage.length + medicationUsage.length],
+                ['eggs', 'Eggs', 'Egg Collections', collections.length],
+                ['mortality', 'Losses', 'Flock Events', mortalityLogs.length],
+                ['inputs', 'Feed & Meds', 'Feed & Medication', feedUsage.length + medicationUsage.length],
+                ['bodyweight', 'Weights', 'Body Weight', bodyWeightSamples.length],
+                ['flock', 'Env & Count', 'Environment', null],
               ] as const
-            ).map(([key, label, count]) => (
+            ).map(([key, mobileLabel, desktopLabel, count]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
                 role="tab"
                 aria-selected={activeTab === key}
-                className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-xs sm:text-sm font-semibold transition ${
-                  activeTab === key ? 'border-emerald-700 text-emerald-800' : 'border-transparent text-slate-500 hover:text-slate-800'
+                className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-semibold transition sm:gap-2 sm:px-3 sm:py-2.5 sm:text-sm ${
+                  activeTab === key
+                    ? 'border-emerald-700 text-emerald-800 dark:border-emerald-400 dark:text-emerald-300'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                <span>{label}</span>
-                {count !== null && <span className={`min-w-5 rounded-full px-1.5 py-0.5 text-[10px] leading-none ${activeTab === key ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>{count}</span>}
+                <span className="sm:hidden">{mobileLabel}</span>
+                <span className="hidden sm:inline">{desktopLabel}</span>
+                {count !== null && (
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums ${
+                      activeTab === key
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             ))}
           </div>
 
-          <div className="p-5 space-y-4">
+          <div className="space-y-4 p-3.5 sm:p-5">
             {/* TAB 1: EGG COLLECTIONS */}
             {activeTab === 'eggs' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-slate-500">
-                    1 crate = 30 saleable eggs. Gross Collected = Saleable + Cracked + Damaged.
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    1 crate = 30 saleable eggs. Quick-tap a shift or add a custom collection.
                   </p>
-                  <button
-                    type="button"
-                    onClick={addCollection}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg"
-                  >
-                    <Plus className="w-4 h-4" /> Add Egg Collection
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    {shiftPresets.map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => addCollection(preset)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 active:scale-[0.98] dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> {preset.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => addCollection()}
+                      className="erp-btn-primary h-8 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Custom
+                    </button>
+                  </div>
                 </div>
 
                 {collections.length === 0 ? (
-                  <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-xl text-slate-500 text-sm">
-                    <Egg className="w-8 h-8 mx-auto mb-2 text-amber-400" />
-                    No egg collections added yet. Click <strong>Add Egg Collection</strong>.
-                  </div>
+                  <EmptyState
+                    icon={Egg}
+                    title="No egg collections added yet"
+                    description="Tap Morning, Afternoon, Evening, or Custom above to log today’s trays."
+                  />
                 ) : (
                   <>
-                  <div className="space-y-3 md:hidden">
-                    {collections.map((c, idx) => {
-                      const rowGross = c.cratesProduced * 30 + c.piecesProduced + c.crackedProduced + c.damagedProduced;
-                      const inputClass = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100';
-                      return (
-                        <section key={c.collectionId} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-                          <div className="mb-3 flex items-center justify-between gap-3">
-                            <label className="min-w-0 flex-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Collection
-                              <input type="text" required value={c.label} onChange={(e) => updateCollection(idx, { label: e.target.value })} className={inputClass} placeholder="e.g. Morning" />
-                            </label>
-                            <label className="w-32 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Time
-                              <input type="time" value={c.collectionTime} onChange={(e) => updateCollection(idx, { collectionTime: e.target.value })} className={inputClass} />
-                            </label>
-                            <button type="button" aria-label={`Remove ${c.label || `collection ${idx + 1}`}`} onClick={() => setCollections(collections.filter((_, i) => i !== idx))} className="mt-4 rounded-lg p-2 text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2">
-                            {([
-                              ['Crates', 'cratesProduced', c.cratesProduced, 0, undefined],
-                              ['Pieces', 'piecesProduced', c.piecesProduced, 0, 29],
-                              ['Cracked', 'crackedProduced', c.crackedProduced, 0, undefined],
-                              ['Damaged', 'damagedProduced', c.damagedProduced, 0, undefined],
-                              ['Weight (g)', 'eggWeight', c.eggWeight ?? '', 0, undefined],
-                            ] as const).map(([label, field, value, min, max]) => (
-                              <label key={field} className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}
-                                <input type="number" min={min} max={max} step={field === 'eggWeight' ? 'any' : '1'} value={value} onChange={(e) => updateCollection(idx, { [field]: e.target.value === '' && field === 'eggWeight' ? null : Number(e.target.value) } as Partial<EggCollection>)} className={`${inputClass} px-1.5 text-center`} />
+                    {/* Mobile Egg Collection Cards */}
+                    <div className="space-y-3 md:hidden">
+                      {collections.map((c, idx) => {
+                        const rowGross = c.cratesProduced * 30 + c.piecesProduced + c.crackedProduced + c.damagedProduced;
+                        return (
+                          <section key={c.collectionId} className="erp-card-muted space-y-2.5 p-3">
+                            <div className="flex items-end gap-2">
+                              <label className="min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Collection
+                                <input
+                                  type="text"
+                                  required
+                                  value={c.label}
+                                  onChange={(e) => updateCollection(idx, { label: e.target.value })}
+                                  className="erp-input mt-1 h-9 px-2.5 text-sm font-semibold"
+                                  placeholder="e.g. Morning"
+                                />
                               </label>
-                            ))}
-                            <div className="flex flex-col justify-center rounded-lg bg-emerald-50 px-2 py-2">
-                              <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Gross eggs</span>
-                              <strong className="text-lg text-emerald-900">{rowGross.toLocaleString()}</strong>
+                              <label className="w-26 shrink-0 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Time
+                                <input
+                                  type="time"
+                                  value={c.collectionTime}
+                                  onChange={(e) => updateCollection(idx, { collectionTime: e.target.value })}
+                                  className="erp-input mt-1 h-9 px-2 text-xs tabular-nums"
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${c.label || `collection ${idx + 1}`}`}
+                                onClick={() => setCollections(collections.filter((_, i) => i !== idx))}
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 active:bg-red-50 dark:border-red-500/30 dark:bg-[#131C26] dark:text-red-400"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
                             </div>
-                          </div>
-                        </section>
-                      );
-                    })}
-                    <section className="grid grid-cols-2 gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                      <div className="col-span-2 flex items-baseline justify-between border-b border-emerald-200 pb-2">
-                        <strong className="text-sm text-emerald-900">Consolidated total</strong>
-                        <span className="text-xs text-emerald-700">{consolidated.cratesProduced} crates · {consolidated.piecesProduced} pieces</span>
-                      </div>
-                      <div className="rounded-lg bg-white/80 p-2"><span className="block text-[10px] text-slate-500">Saleable eggs</span><strong className="text-sm text-emerald-800">{formatCrates(consolidated.saleableEggs)} ({consolidated.saleableEggs})</strong></div>
-                      <div className="rounded-lg bg-white/80 p-2"><span className="block text-[10px] text-slate-500">Gross collected</span><strong className="text-sm text-slate-900">{consolidated.grossEggs.toLocaleString()}</strong></div>
-                      <div className="rounded-lg bg-white/80 p-2"><span className="block text-[10px] text-slate-500">Cracked / damaged</span><strong className="text-sm text-amber-800">{consolidated.crackedProduced} / {consolidated.damagedProduced ?? 0}</strong></div>
-                      <div className="rounded-lg bg-white/80 p-2"><span className="block text-[10px] text-slate-500">Total rejected</span><strong className="text-sm text-red-700">{consolidated.rejectedEggs}</strong></div>
-                      <div className="rounded-lg bg-white/80 p-2"><span className="block text-[10px] text-slate-500">Egg weight</span><strong className="text-sm text-slate-900">{consolidated.eggWeight ?? '—'} g</strong></div>
-                    </section>
-                  </div>
-                  <div className="hidden overflow-x-auto border border-slate-200 rounded-xl md:block">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
-                        <tr>
-                          <th className="px-3 py-2.5 text-left">Collection</th>
-                          <th className="px-3 py-2.5 text-left">Time</th>
-                          <th className="px-3 py-2.5 text-right">Crates</th>
-                          <th className="px-3 py-2.5 text-right">Pieces (0-29)</th>
-                          <th className="px-3 py-2.5 text-right">Cracked</th>
-                          <th className="px-3 py-2.5 text-right">Damaged</th>
-                          <th className="px-3 py-2.5 text-right">Egg Wt (g)</th>
-                          <th className="px-3 py-2.5 text-right">Gross</th>
-                          <th className="px-3 py-2.5"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {collections.map((c, idx) => {
-                          const rowGross = c.cratesProduced * 30 + c.piecesProduced + c.crackedProduced + c.damagedProduced;
-                          return (
-                            <tr key={c.collectionId}>
-                              <td className="px-3 py-2"><input type="text" required value={c.label} onChange={(e) => updateCollection(idx, { label: e.target.value })} className="w-28 px-2 py-1.5 border rounded-md text-sm" /></td>
-                              <td className="px-3 py-2"><input type="time" value={c.collectionTime} onChange={(e) => updateCollection(idx, { collectionTime: e.target.value })} className="px-2 py-1.5 border rounded-md text-sm" /></td>
-                              <td className="px-3 py-2 text-right"><input type="number" min={0} value={c.cratesProduced} onChange={(e) => updateCollection(idx, { cratesProduced: Number(e.target.value) })} className="w-20 px-2 py-1.5 border rounded-md text-right text-sm" /></td>
-                              <td className="px-3 py-2 text-right"><input type="number" min={0} max={29} value={c.piecesProduced} onChange={(e) => updateCollection(idx, { piecesProduced: Number(e.target.value) })} className="w-20 px-2 py-1.5 border rounded-md text-right text-sm" /></td>
-                              <td className="px-3 py-2 text-right"><input type="number" min={0} value={c.crackedProduced} onChange={(e) => updateCollection(idx, { crackedProduced: Number(e.target.value) })} className="w-20 px-2 py-1.5 border border-amber-300 bg-amber-50/30 rounded-md text-right text-sm" /></td>
-                              <td className="px-3 py-2 text-right"><input type="number" min={0} value={c.damagedProduced} onChange={(e) => updateCollection(idx, { damagedProduced: Number(e.target.value) })} className="w-20 px-2 py-1.5 border border-red-300 bg-red-50/30 rounded-md text-right text-sm" /></td>
-                              <td className="px-3 py-2 text-right"><input type="number" step="any" min={0} value={c.eggWeight ?? ''} onChange={(e) => updateCollection(idx, { eggWeight: e.target.value === '' ? null : Number(e.target.value) })} className="w-20 px-2 py-1.5 border rounded-md text-right text-sm" /></td>
-                              <td className="px-3 py-2 text-right font-semibold">{rowGross}</td>
-                              <td className="px-3 py-2 text-right">
-                                <button type="button" onClick={() => setCollections(collections.filter((_, i) => i !== idx))} className="p-1 text-red-500 hover:text-red-700"><Trash2 className="w-4 h-4" /></button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                      <tfoot className="bg-emerald-50/70 font-semibold border-t">
-                        <tr>
-                          <td colSpan={2} className="px-3 py-2.5">Consolidated Total</td>
-                          <td className="px-3 py-2.5 text-right">{consolidated.cratesProduced}</td>
-                          <td className="px-3 py-2.5 text-right">{consolidated.piecesProduced}</td>
-                          <td className="px-3 py-2.5 text-right text-amber-700">{consolidated.crackedProduced}</td>
-                          <td className="px-3 py-2.5 text-right text-red-700">{consolidated.damagedProduced ?? 0}</td>
-                          <td className="px-3 py-2.5 text-right">{consolidated.eggWeight ?? '-'}</td>
-                          <td className="px-3 py-2.5 text-right">{consolidated.grossEggs}</td>
-                          <td></td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
+
+                            {/* Primary Saleable Inputs with Touch Steppers */}
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <TouchStepper
+                                label="Crates"
+                                value={c.cratesProduced}
+                                onChange={(next) => updateCollection(idx, { cratesProduced: next })}
+                              />
+                              <TouchStepper
+                                label="Pieces (0–29)"
+                                value={c.piecesProduced}
+                                max={29}
+                                onChange={(next) => updateCollection(idx, { piecesProduced: next })}
+                              />
+                            </div>
+
+                            {/* Secondary Defect & Weight Inputs */}
+                            <div className="grid grid-cols-3 gap-2">
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                                Cracked
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min={0}
+                                  value={c.crackedProduced}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => updateCollection(idx, { crackedProduced: Number(e.target.value) })}
+                                  className="erp-input mt-1 h-9 border-amber-300 bg-amber-50/40 px-2 text-center text-sm font-semibold tabular-nums dark:border-amber-500/40 dark:bg-amber-500/10"
+                                />
+                              </label>
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-red-600 dark:text-red-400">
+                                Damaged
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min={0}
+                                  value={c.damagedProduced}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => updateCollection(idx, { damagedProduced: Number(e.target.value) })}
+                                  className="erp-input mt-1 h-9 border-red-300 bg-red-50/40 px-2 text-center text-sm font-semibold tabular-nums dark:border-red-500/40 dark:bg-red-500/10"
+                                />
+                              </label>
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Wt (g)
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="any"
+                                  min={0}
+                                  placeholder="—"
+                                  value={c.eggWeight ?? ''}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => updateCollection(idx, { eggWeight: e.target.value === '' ? null : Number(e.target.value) })}
+                                  className="erp-input mt-1 h-9 px-2 text-center text-sm font-semibold tabular-nums"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-xs dark:border-slate-700/80">
+                              <span className="text-slate-500 dark:text-slate-400">
+                                Saleable: <strong className="font-semibold text-slate-800 tabular-nums dark:text-slate-200">{c.cratesProduced} cr {c.piecesProduced} pcs</strong>
+                              </span>
+                              <span className="font-semibold text-emerald-700 tabular-nums dark:text-emerald-300">
+                                Gross: {rowGross.toLocaleString()} eggs
+                              </span>
+                            </div>
+                          </section>
+                        );
+                      })}
+
+                      <section className="grid grid-cols-2 gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-500/25 dark:bg-emerald-500/10">
+                        <div className="col-span-2 flex items-baseline justify-between border-b border-emerald-200 pb-2 dark:border-emerald-500/25">
+                          <strong className="text-sm text-emerald-900 dark:text-emerald-300">Consolidated total</strong>
+                          <span className="text-xs text-emerald-700 tabular-nums dark:text-emerald-400">{consolidated.cratesProduced} crates · {consolidated.piecesProduced} pieces</span>
+                        </div>
+                        <div className="rounded-lg bg-white/80 p-2 dark:bg-[#131C26]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Saleable eggs</span>
+                          <strong className="text-sm text-emerald-800 tabular-nums dark:text-emerald-300">{formatCrates(consolidated.saleableEggs)} ({consolidated.saleableEggs})</strong>
+                        </div>
+                        <div className="rounded-lg bg-white/80 p-2 dark:bg-[#131C26]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Gross collected</span>
+                          <strong className="text-sm text-slate-900 tabular-nums dark:text-slate-100">{consolidated.grossEggs.toLocaleString()}</strong>
+                        </div>
+                        <div className="rounded-lg bg-white/80 p-2 dark:bg-[#131C26]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Cracked / damaged</span>
+                          <strong className="text-sm text-amber-800 tabular-nums dark:text-amber-300">{consolidated.crackedProduced} / {consolidated.damagedProduced ?? 0}</strong>
+                        </div>
+                        <div className="rounded-lg bg-white/80 p-2 dark:bg-[#131C26]">
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400">Rejected / Egg Wt</span>
+                          <strong className="text-sm text-red-700 tabular-nums dark:text-red-300">{consolidated.rejectedEggs} · {consolidated.eggWeight ?? '—'} g</strong>
+                        </div>
+                      </section>
+                    </div>
+
+                    {/* Desktop Egg Collection Table */}
+                    <div className="erp-table-wrap hidden md:block">
+                      <table className="erp-table">
+                        <thead>
+                          <tr>
+                            <th className="text-left">Collection</th>
+                            <th className="text-left">Time</th>
+                            <th className="text-right">Crates</th>
+                            <th className="text-right">Pieces (0-29)</th>
+                            <th className="text-right">Cracked</th>
+                            <th className="text-right">Damaged</th>
+                            <th className="text-right">Egg Wt (g)</th>
+                            <th className="text-right">Gross</th>
+                            <th></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {collections.map((c, idx) => {
+                            const rowGross = c.cratesProduced * 30 + c.piecesProduced + c.crackedProduced + c.damagedProduced;
+                            return (
+                              <tr key={c.collectionId}>
+                                <td><input type="text" required value={c.label} onChange={(e) => updateCollection(idx, { label: e.target.value })} className="erp-input w-28 px-2 py-1.5 text-sm" /></td>
+                                <td><input type="time" value={c.collectionTime} onChange={(e) => updateCollection(idx, { collectionTime: e.target.value })} className="erp-input w-28 px-2 py-1.5 text-sm" /></td>
+                                <td className="text-right"><input type="number" min={0} value={c.cratesProduced} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateCollection(idx, { cratesProduced: Number(e.target.value) })} className="erp-input w-20 px-2 py-1.5 text-right text-sm tabular-nums" /></td>
+                                <td className="text-right"><input type="number" min={0} max={29} value={c.piecesProduced} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateCollection(idx, { piecesProduced: Number(e.target.value) })} className="erp-input w-20 px-2 py-1.5 text-right text-sm tabular-nums" /></td>
+                                <td className="text-right"><input type="number" min={0} value={c.crackedProduced} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateCollection(idx, { crackedProduced: Number(e.target.value) })} className="erp-input w-20 border-amber-300 bg-amber-50/40 px-2 py-1.5 text-right text-sm tabular-nums dark:border-amber-500/40 dark:bg-amber-500/10" /></td>
+                                <td className="text-right"><input type="number" min={0} value={c.damagedProduced} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateCollection(idx, { damagedProduced: Number(e.target.value) })} className="erp-input w-20 border-red-300 bg-red-50/40 px-2 py-1.5 text-right text-sm tabular-nums dark:border-red-500/40 dark:bg-red-500/10" /></td>
+                                <td className="text-right"><input type="number" step="any" min={0} value={c.eggWeight ?? ''} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateCollection(idx, { eggWeight: e.target.value === '' ? null : Number(e.target.value) })} className="erp-input w-20 px-2 py-1.5 text-right text-sm tabular-nums" /></td>
+                                <td className="text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">{rowGross}</td>
+                                <td className="text-right">
+                                  <button type="button" onClick={() => setCollections(collections.filter((_, i) => i !== idx))} className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"><Trash2 className="h-4 w-4" /></button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="border-t border-emerald-200 bg-emerald-50/70 font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10">
+                          <tr>
+                            <td colSpan={2} className="px-3.5 py-2.5 text-slate-900 dark:text-slate-100">Consolidated Total</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-900 dark:text-slate-100">{consolidated.cratesProduced}</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-900 dark:text-slate-100">{consolidated.piecesProduced}</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-amber-700 dark:text-amber-300">{consolidated.crackedProduced}</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-red-700 dark:text-red-300">{consolidated.damagedProduced ?? 0}</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-700 dark:text-slate-300">{consolidated.eggWeight ?? '-'}</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-900 dark:text-slate-100">{consolidated.grossEggs}</td>
+                            <td></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
                   </>
                 )}
               </div>
@@ -1071,287 +1533,596 @@ export function ProductionLogPage() {
             {/* TAB 2: MORTALITY, CULLS, LAB & SOLD */}
             {activeTab === 'mortality' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs text-slate-500">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     All 4 event types (Mortality, Culled, Lab, Sold) deduct from flock balance with separate reasons and periods.
                   </p>
                   <button
                     type="button"
-                    onClick={addMortalityEntry}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg"
+                    onClick={() => addMortalityEntry('mortality')}
+                    className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white transition hover:bg-red-700"
                   >
-                    <Plus className="w-4 h-4" /> Add Flock Loss / Sold
+                    <Plus className="h-3.5 w-3.5" /> Add Flock Loss / Sold
                   </button>
                 </div>
 
                 {mortalityLogs.length === 0 ? (
-                  <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-xl text-slate-500 text-sm">
-                    No mortality, culled, lab, or sold entries recorded.
-                  </div>
+                  <EmptyState
+                    title="No flock losses or bird sales recorded"
+                    description="Tap Add Flock Loss / Sold to record mortality, culls, lab samples, or bird sales."
+                  />
                 ) : (
                   <>
-                  <div className="space-y-3 md:hidden">
-                    {mortalityLogs.map((m, idx) => (
-                      <section key={m.entryId} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-                        <div className="mb-2 flex items-center justify-between">
-                          <span className="text-xs font-semibold text-slate-700">Flock event {idx + 1}</span>
-                          <button type="button" aria-label="Remove flock event" onClick={() => setMortalityLogs(mortalityLogs.filter((_, i) => i !== idx))} className="rounded-lg p-2 text-red-500 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2">
-                          <label className="text-[10px] font-semibold text-slate-500">Type
-                            <select value={m.eventType} onChange={(e) => updateMortalityEntry(idx, { eventType: e.target.value as MortalityLogEntry['eventType'] })} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-1.5 py-2 text-xs">
-                              <option value="mortality">Mortality</option><option value="culled">Culled</option><option value="lab">Lab</option><option value="sold">Sold</option>
-                            </select>
-                          </label>
-                          <label className="text-[10px] font-semibold text-slate-500">Count
-                            <input type="number" min={0} value={m.count} onChange={(e) => updateMortalityEntry(idx, { count: Number(e.target.value) })} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-1.5 py-2 text-center text-sm" />
-                          </label>
-                          <label className="text-[10px] font-semibold text-slate-500">Period
-                            <select value={m.period} onChange={(e) => updateMortalityEntry(idx, { period: e.target.value })} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-1.5 py-2 text-xs">
-                              {periodOptions.map((p) => (<option key={p} value={p}>{p}</option>))}
-                            </select>
-                          </label>
-                          <label className="col-span-2 text-[10px] font-semibold text-slate-500">Reason
-                            <select value={m.reason} onChange={(e) => updateMortalityEntry(idx, { reason: e.target.value })} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs">
+                    {/* Mobile Flock Event Cards */}
+                    <div className="space-y-3 md:hidden">
+                      {mortalityLogs.map((m, idx) => (
+                        <section key={m.entryId} className="erp-card-muted space-y-2.5 p-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                              Flock Event #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Remove flock event"
+                              onClick={() => setMortalityLogs(mortalityLogs.filter((_, i) => i !== idx))}
+                              className="flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 active:bg-red-50 dark:border-red-500/30 dark:bg-[#131C26] dark:text-red-400"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+
+                          {/* 4-way Segmented Type Selector */}
+                          <div>
+                            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              Event Type
+                            </span>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {EVENT_TYPE_OPTIONS.map((opt) => {
+                                const selected = m.eventType === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => updateMortalityEntry(idx, { eventType: opt.value })}
+                                    className={`h-8 rounded-lg border px-1.5 text-xs font-semibold transition ${
+                                      selected
+                                        ? opt.activeClass
+                                        : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-[#131C26] dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Count Stepper + Period */}
+                          <div className="grid grid-cols-2 items-end gap-2.5">
+                            <TouchStepper
+                              label="Bird Count"
+                              value={m.count}
+                              onChange={(next) => updateMortalityEntry(idx, { count: next })}
+                            />
+                            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                              Period
+                              <select
+                                value={m.period}
+                                onChange={(e) => updateMortalityEntry(idx, { period: e.target.value })}
+                                className="erp-select mt-1 h-9 px-2.5 text-sm"
+                              >
+                                {periodOptions.map((p) => (<option key={p} value={p}>{p}</option>))}
+                              </select>
+                            </label>
+                          </div>
+
+                          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Reason
+                            <select
+                              value={m.reason}
+                              onChange={(e) => updateMortalityEntry(idx, { reason: e.target.value })}
+                              className="erp-select mt-1 h-9 px-2.5 text-sm"
+                            >
                               {reasonOptions.map((r) => (<option key={r} value={r}>{r}</option>))}
                             </select>
                           </label>
-                          <label className="col-span-3 text-[10px] font-semibold text-slate-500">Comment / note
-                            <input type="text" placeholder="Optional note" value={m.note} onChange={(e) => updateMortalityEntry(idx, { note: e.target.value })} className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 py-2 text-sm" />
+
+                          <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Comment / note
+                            <input
+                              type="text"
+                              placeholder="Optional note..."
+                              value={m.note}
+                              onChange={(e) => updateMortalityEntry(idx, { note: e.target.value })}
+                              className="erp-input mt-1 h-9 px-2.5 text-sm"
+                            />
                           </label>
-                        </div>
-                      </section>
-                    ))}
-                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-red-50 p-3 text-center text-xs">
-                      <div>Mortality <strong className="block text-red-700">{mortalitySummary.totalMortality}</strong></div>
-                      <div>Culled <strong className="block text-amber-700">{mortalitySummary.totalCulled}</strong></div>
-                      <div>Lab <strong className="block text-purple-700">{mortalitySummary.totalLab}</strong></div>
-                      <div>Sold <strong className="block text-blue-700">{mortalitySummary.totalSold}</strong></div>
-                      <div className="col-span-2">Total deducted <strong className="block text-slate-900">{mortalitySummary.totalLosses}</strong></div>
+                        </section>
+                      ))}
+
+                      <div className="grid grid-cols-3 gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-center text-xs text-slate-600 dark:border-red-500/25 dark:bg-red-500/10 dark:text-slate-300">
+                        <div>Mortality <strong className="block text-red-700 tabular-nums dark:text-red-300">{mortalitySummary.totalMortality}</strong></div>
+                        <div>Culled <strong className="block text-amber-700 tabular-nums dark:text-amber-300">{mortalitySummary.totalCulled}</strong></div>
+                        <div>Lab <strong className="block text-violet-700 tabular-nums dark:text-violet-300">{mortalitySummary.totalLab}</strong></div>
+                        <div>Sold <strong className="block text-sky-700 tabular-nums dark:text-sky-300">{mortalitySummary.totalSold}</strong></div>
+                        <div className="col-span-2">Total deducted <strong className="block text-slate-900 tabular-nums dark:text-slate-100">{mortalitySummary.totalLosses}</strong></div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="hidden overflow-x-auto border border-slate-200 rounded-xl md:block">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
-                        <tr>
-                          <th className="px-3 py-2.5 text-left">Type</th>
-                          <th className="px-3 py-2.5 text-right">Count</th>
-                          <th className="px-3 py-2.5 text-left">Period</th>
-                          <th className="px-3 py-2.5 text-left">Reason</th>
-                          <th className="px-3 py-2.5 text-left">Comment / Note</th>
-                          <th className="px-3 py-2.5"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {mortalityLogs.map((m, idx) => (
-                          <tr key={m.entryId}>
-                            <td className="px-3 py-2">
-                              <select value={m.eventType} onChange={(e) => updateMortalityEntry(idx, { eventType: e.target.value as MortalityLogEntry['eventType'] })} className="px-2.5 py-1.5 border rounded-md text-sm bg-white">
-                                <option value="mortality">Mortality</option>
-                                <option value="culled">Culled</option>
-                                <option value="lab">Lab</option>
-                                <option value="sold">Sold</option>
-                              </select>
-                            </td>
-                            <td className="px-3 py-2 text-right">
-                              <input type="number" min={0} value={m.count} onChange={(e) => updateMortalityEntry(idx, { count: Number(e.target.value) })} className="w-20 px-2 py-1.5 border rounded-md text-right text-sm" />
-                            </td>
-                            <td className="px-3 py-2">
-                              <select value={m.period} onChange={(e) => updateMortalityEntry(idx, { period: e.target.value })} className="px-2.5 py-1.5 border rounded-md text-sm bg-white">
-                                {periodOptions.map((p) => (<option key={p} value={p}>{p}</option>))}
-                              </select>
-                            </td>
-                            <td className="px-3 py-2">
-                              <select value={m.reason} onChange={(e) => updateMortalityEntry(idx, { reason: e.target.value })} className="px-2.5 py-1.5 border rounded-md text-sm bg-white">
-                                {reasonOptions.map((r) => (<option key={r} value={r}>{r}</option>))}
-                              </select>
-                            </td>
-                            <td className="px-3 py-2">
-                              <input type="text" placeholder="Note..." value={m.note} onChange={(e) => updateMortalityEntry(idx, { note: e.target.value })} className="w-full min-w-[160px] px-2.5 py-1.5 border rounded-md text-sm" />
-                            </td>
-                            <td className="px-3 py-2 text-right">
-                              <button type="button" onClick={() => setMortalityLogs(mortalityLogs.filter((_, i) => i !== idx))} className="p-1 text-red-500 hover:text-red-700"><Trash2 className="w-4 h-4" /></button>
+
+                    {/* Desktop Flock Event Table */}
+                    <div className="erp-table-wrap hidden md:block">
+                      <table className="erp-table">
+                        <thead>
+                          <tr>
+                            <th className="text-left">Type</th>
+                            <th className="text-right">Count</th>
+                            <th className="text-left">Period</th>
+                            <th className="text-left">Reason</th>
+                            <th className="text-left">Comment / Note</th>
+                            <th></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {mortalityLogs.map((m, idx) => (
+                            <tr key={m.entryId}>
+                              <td>
+                                <select value={m.eventType} onChange={(e) => updateMortalityEntry(idx, { eventType: e.target.value as MortalityLogEntry['eventType'] })} className="erp-select w-32 px-2.5 py-1.5 text-sm">
+                                  <option value="mortality">Mortality</option>
+                                  <option value="culled">Culled</option>
+                                  <option value="lab">Lab</option>
+                                  <option value="sold">Sold</option>
+                                </select>
+                              </td>
+                              <td className="text-right">
+                                <input type="number" min={0} value={m.count} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateMortalityEntry(idx, { count: Number(e.target.value) })} className="erp-input w-20 px-2 py-1.5 text-right text-sm tabular-nums" />
+                              </td>
+                              <td>
+                                <select value={m.period} onChange={(e) => updateMortalityEntry(idx, { period: e.target.value })} className="erp-select w-32 px-2.5 py-1.5 text-sm">
+                                  {periodOptions.map((p) => (<option key={p} value={p}>{p}</option>))}
+                                </select>
+                              </td>
+                              <td>
+                                <select value={m.reason} onChange={(e) => updateMortalityEntry(idx, { reason: e.target.value })} className="erp-select w-48 px-2.5 py-1.5 text-sm">
+                                  {reasonOptions.map((r) => (<option key={r} value={r}>{r}</option>))}
+                                </select>
+                              </td>
+                              <td>
+                                <input type="text" placeholder="Note..." value={m.note} onChange={(e) => updateMortalityEntry(idx, { note: e.target.value })} className="erp-input w-full min-w-[160px] px-2.5 py-1.5 text-sm" />
+                              </td>
+                              <td className="text-right">
+                                <button type="button" onClick={() => setMortalityLogs(mortalityLogs.filter((_, i) => i !== idx))} className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"><Trash2 className="h-4 w-4" /></button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot className="border-t border-red-200 bg-red-50/70 font-semibold dark:border-red-500/25 dark:bg-red-500/10">
+                          <tr>
+                            <td colSpan={6} className="px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300">
+                              Mortality: <strong className="tabular-nums text-red-700 dark:text-red-300">{mortalitySummary.totalMortality}</strong>
+                              <span className="mx-2 text-slate-300 dark:text-slate-600">|</span>
+                              Culled: <strong className="tabular-nums text-amber-700 dark:text-amber-300">{mortalitySummary.totalCulled}</strong>
+                              <span className="mx-2 text-slate-300 dark:text-slate-600">|</span>
+                              Lab: <strong className="tabular-nums text-violet-700 dark:text-violet-300">{mortalitySummary.totalLab}</strong>
+                              <span className="mx-2 text-slate-300 dark:text-slate-600">|</span>
+                              Sold: <strong className="tabular-nums text-sky-700 dark:text-sky-300">{mortalitySummary.totalSold}</strong>
+                              <span className="mx-2 text-slate-300 dark:text-slate-600">|</span>
+                              Total Deducted: <strong className="tabular-nums text-slate-900 dark:text-slate-100">{mortalitySummary.totalLosses}</strong>
                             </td>
                           </tr>
-                        ))}
-                      </tbody>
-                      <tfoot className="bg-red-50/70 font-semibold border-t">
-                        <tr>
-                          <td colSpan={6} className="px-3 py-2.5 text-xs">
-                            Mortality: <strong className="text-red-700">{mortalitySummary.totalMortality}</strong>
-                            <span className="mx-2 text-slate-300">|</span>
-                            Culled: <strong className="text-amber-700">{mortalitySummary.totalCulled}</strong>
-                            <span className="mx-2 text-slate-300">|</span>
-                            Lab: <strong className="text-purple-700">{mortalitySummary.totalLab}</strong>
-                            <span className="mx-2 text-slate-300">|</span>
-                            Sold: <strong className="text-blue-700">{mortalitySummary.totalSold}</strong>
-                            <span className="mx-2 text-slate-300">|</span>
-                            Total Deducted: <strong>{mortalitySummary.totalLosses}</strong>
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
+                        </tfoot>
+                      </table>
+                    </div>
                   </>
                 )}
               </div>
             )}
 
-            {/* TAB 3: BODY WEIGHT (#12) */}
+            {/* TAB 3: FEED & MEDICATION */}
+            {activeTab === 'inputs' && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="erp-card-muted space-y-3 p-3.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">Feed Usage (1 bag = 25 kg)</h3>
+                    <button
+                      type="button"
+                      onClick={addFeedUsage}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-800 dark:bg-emerald-600"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> {feedUsage.length === 0 && previousBatchRecord?.feedUsage?.length ? 'Prefill Yesterday' : 'Add Feed'}
+                    </button>
+                  </div>
+
+                  {feedUsage.length === 0 && (
+                    <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">No feed usage logged for this day yet.</p>
+                  )}
+
+                  {feedUsage.map((f, idx) => {
+                    const maxBags = availableFeedForEntry(idx, f.productUniqueId);
+                    return (
+                      <div key={idx} className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700/80 dark:bg-[#131C26]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Feed entry {idx + 1} · Max {maxBags.toFixed(2)} bags
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Remove feed entry"
+                            onClick={() => setFeedUsage(feedUsage.filter((_, i) => i !== idx))}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Feed lot
+                          <select
+                            value={f.productUniqueId}
+                            onChange={(e) => {
+                              const next = [...feedUsage];
+                              next[idx] = { ...f, productUniqueId: e.target.value };
+                              setFeedUsage(next);
+                            }}
+                            className="erp-select mt-1 h-9 w-full px-2.5 text-sm"
+                          >
+                            {!feedLots.some((lot) => lot.id === f.productUniqueId) && (
+                              <option value={f.productUniqueId}>{f.productUniqueId || 'Select feed lot'}</option>
+                            )}
+                            {feedLots.map((lot) => (
+                              <option key={lot.id} value={lot.id}>{lot.id} ({lot.bal.toFixed(1)} bags)</option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Bags
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min={0}
+                              max={maxBags}
+                              value={f.bagUsed}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => {
+                                const bags = Math.min(maxBags, Math.max(0, Number(e.target.value)));
+                                const next = [...feedUsage];
+                                next[idx] = { ...f, bagUsed: bags, kilogramsUsed: bagsToKg(bags) };
+                                setFeedUsage(next);
+                              }}
+                              className="erp-input mt-1 h-9 w-full px-2.5 text-center text-sm font-semibold tabular-nums"
+                            />
+                          </label>
+                          <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            Kg
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min={0}
+                              max={bagsToKg(maxBags)}
+                              value={f.kilogramsUsed}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => {
+                                const maxKg = bagsToKg(maxBags);
+                                const kg = Math.min(maxKg, Math.max(0, Number(e.target.value)));
+                                const next = [...feedUsage];
+                                next[idx] = { ...f, kilogramsUsed: kg, bagUsed: kgToBags(kg) };
+                                setFeedUsage(next);
+                              }}
+                              className="erp-input mt-1 h-9 w-full px-2.5 text-center text-sm font-semibold tabular-nums"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="erp-card-muted space-y-3 p-3.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200">Medication &amp; Vaccines</h3>
+                    <button
+                      type="button"
+                      onClick={() => setMedicationUsage([...medicationUsage, { productUniqueId: medLots[0]?.id || '', category: medLots[0]?.category || 'Medication', qtyUsed: 0, unit: 'ml' }])}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Medication
+                    </button>
+                  </div>
+
+                  {medicationUsage.length === 0 && (
+                    <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">No medication or vaccine entries for this day yet.</p>
+                  )}
+
+                  {medicationUsage.map((m, idx) => (
+                    <div key={idx} className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700/80 dark:bg-[#131C26]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Medication {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Remove medication"
+                          onClick={() => setMedicationUsage(medicationUsage.filter((_, i) => i !== idx))}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Product lot
+                        <select
+                          value={m.productUniqueId}
+                          onChange={(e) => {
+                            const lot = medLots.find((x) => x.id === e.target.value);
+                            const next = [...medicationUsage];
+                            next[idx] = { ...m, productUniqueId: e.target.value, category: lot?.category || m.category };
+                            setMedicationUsage(next);
+                          }}
+                          className="erp-select mt-1 h-9 w-full px-2.5 text-sm"
+                        >
+                          <option value={m.productUniqueId}>{m.productUniqueId || 'Select lot'}</option>
+                          {medLots.map((lot) => (
+                            <option key={lot.id} value={lot.id}>{lot.id} ({lot.bal.toFixed(1)})</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Quantity
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.01"
+                            min={0}
+                            value={m.qtyUsed}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => {
+                              const next = [...medicationUsage];
+                              next[idx] = { ...m, qtyUsed: Math.max(0, Number(e.target.value)) };
+                              setMedicationUsage(next);
+                            }}
+                            className="erp-input mt-1 h-9 w-full px-2.5 text-center text-sm font-semibold tabular-nums"
+                          />
+                        </label>
+                        <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Unit
+                          <input
+                            type="text"
+                            value={m.unit}
+                            onChange={(e) => {
+                              const next = [...medicationUsage];
+                              next[idx] = { ...m, unit: e.target.value };
+                              setMedicationUsage(next);
+                            }}
+                            className="erp-input mt-1 h-9 w-full px-2.5 text-center text-sm font-semibold"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: BODY WEIGHT (#12) */}
             {activeTab === 'bodyweight' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-xs font-semibold text-slate-600">Input Unit:</span>
-                    <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden text-xs font-semibold">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Input Unit:</span>
+                    <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 text-xs font-semibold dark:border-slate-700">
                       <button
                         type="button"
                         onClick={() => setWeightUnit('kg')}
-                        className={`px-3 py-1.5 ${weightUnit === 'kg' ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600'}`}
+                        className={`h-8 px-3 transition ${weightUnit === 'kg' ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50 dark:bg-[#131C26] dark:text-slate-300 dark:hover:bg-slate-800'}`}
                       >
                         Kilograms (kg)
                       </button>
                       <button
                         type="button"
                         onClick={() => setWeightUnit('g')}
-                        className={`px-3 py-1.5 ${weightUnit === 'g' ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600'}`}
+                        className={`h-8 px-3 transition ${weightUnit === 'g' ? 'bg-emerald-700 text-white' : 'bg-white text-slate-600 hover:bg-slate-50 dark:bg-[#131C26] dark:text-slate-300 dark:hover:bg-slate-800'}`}
                       >
                         Grams (g)
                       </button>
                     </div>
-                    <span className="text-xs text-slate-500">
-                      Stored in <strong>grams (g)</strong>. Min sample required: <strong>{minSampleRequired} birds</strong> (10% up to 100).
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      Min sample: <strong className="tabular-nums text-slate-700 dark:text-slate-200">{minSampleRequired} birds</strong> (10% up to 100).
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={addBodyWeightRow}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg"
+                    className="erp-btn-primary h-8 text-xs sm:h-auto"
                   >
-                    <Plus className="w-4 h-4" /> Add Weighing Row
+                    <Plus className="h-3.5 w-3.5" /> Add Weighing Row
                   </button>
                 </div>
 
                 {bodyWeightSamples.length === 0 ? (
-                  <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-xl text-slate-500 text-sm">
-                    <Scale className="w-8 h-8 mx-auto mb-2 text-slate-400" />
-                    No body weight samples added for today. Click <strong>Add Weighing Row</strong> if weighing birds.
-                  </div>
+                  <EmptyState
+                    icon={Scale}
+                    title="No body weight samples added for today"
+                    description="Tap Add Weighing Row if weighing birds."
+                  />
                 ) : (
                   <>
-                  <div className="space-y-3 md:hidden">
-                    {bodyWeightSamples.map((sample, idx) => {
-                      const divisor = weightUnit === 'kg' ? 1000 : 1;
-                      const inputClass = 'mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-1.5 py-2 text-center text-sm';
-                      return (
-                        <section key={sample.sampleId} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-                          <div className="mb-2 flex items-center justify-between">
-                            <span className="text-xs font-semibold text-slate-700">Sample {idx + 1}</span>
-                            <button type="button" aria-label="Remove weighing sample" onClick={() => setBodyWeightSamples(bodyWeightSamples.filter((_, i) => i !== idx))} className="rounded-lg p-2 text-red-500 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button>
-                          </div>
-                          <div className="grid grid-cols-3 gap-2">
-                            <label className="text-[10px] font-semibold text-slate-500">Birds
-                              <input type="number" min={0} value={sample.birdsWeighed} onChange={(e) => updateBodyWeightRow(idx, 'birdsWeighed', Number(e.target.value))} className={inputClass} />
-                            </label>
-                            <label className="text-[10px] font-semibold text-slate-500">Basket ({weightUnit})
-                              <input type="number" step="any" min={0} value={sample.basketWeightG / divisor} onChange={(e) => updateBodyWeightRow(idx, 'basket', Number(e.target.value))} className={inputClass} />
-                            </label>
-                            <label className="text-[10px] font-semibold text-slate-500">Total ({weightUnit})
-                              <input type="number" step="any" min={0} value={sample.totalWeightG / divisor} onChange={(e) => updateBodyWeightRow(idx, 'total', Number(e.target.value))} className={inputClass} />
-                            </label>
-                          </div>
-                          <div className="mt-2 grid grid-cols-2 gap-2 text-center text-[10px]">
-                            <div className="rounded-lg bg-slate-50 p-2 text-slate-500">Net bird weight<strong className="block text-xs text-slate-800">{sample.netWeightG.toLocaleString()} g</strong></div>
-                            <div className="rounded-lg bg-emerald-50 p-2 text-slate-500">Average / bird<strong className="block text-xs text-emerald-800">{sample.avgWeightG.toLocaleString()} g</strong></div>
-                          </div>
-                        </section>
-                      );
-                    })}
-                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-emerald-50 p-3 text-center text-[10px]">
-                      <div>Birds / minimum<strong className={`block text-sm ${bwSummary.totalBirdsWeighed >= minSampleRequired ? 'text-emerald-800' : 'text-amber-700'}`}>{bwSummary.totalBirdsWeighed} / {minSampleRequired}</strong></div>
-                      <div>Net weight<strong className="block text-sm text-slate-900">{bwSummary.totalNetWeightG.toLocaleString()} g</strong></div>
-                      <div>Average<strong className="block text-sm text-emerald-800">{bwSummary.avgWeightG ?? 0} g</strong></div>
+                    {/* Mobile Body Weight Cards */}
+                    <div className="space-y-3 md:hidden">
+                      {bodyWeightSamples.map((sample, idx) => {
+                        const divisor = weightUnit === 'kg' ? 1000 : 1;
+                        return (
+                          <section key={sample.sampleId} className="erp-card-muted space-y-2.5 p-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Sample #{idx + 1}</span>
+                              <button
+                                type="button"
+                                aria-label="Remove weighing sample"
+                                onClick={() => setBodyWeightSamples(bodyWeightSamples.filter((_, i) => i !== idx))}
+                                className="flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 active:bg-red-50 dark:border-red-500/30 dark:bg-[#131C26] dark:text-red-400"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+
+                            <TouchStepper
+                              label="Birds weighed"
+                              value={sample.birdsWeighed}
+                              onChange={(next) => updateBodyWeightRow(idx, 'birdsWeighed', next)}
+                            />
+
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Basket ({weightUnit})
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="any"
+                                  min={0}
+                                  value={sample.basketWeightG / divisor}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => updateBodyWeightRow(idx, 'basket', Number(e.target.value))}
+                                  className="erp-input mt-1 h-9 px-2.5 text-center text-sm font-semibold tabular-nums"
+                                />
+                              </label>
+                              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                Total ({weightUnit})
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="any"
+                                  min={0}
+                                  value={sample.totalWeightG / divisor}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => updateBodyWeightRow(idx, 'total', Number(e.target.value))}
+                                  className="erp-input mt-1 h-9 px-2.5 text-center text-sm font-semibold tabular-nums"
+                                />
+                              </label>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 text-center text-[11px]">
+                              <div className="rounded-lg bg-white p-2 text-slate-500 dark:bg-[#131C26] dark:text-slate-400">
+                                Net bird weight
+                                <strong className="block text-sm text-slate-800 tabular-nums dark:text-slate-100">{sample.netWeightG.toLocaleString()} g</strong>
+                              </div>
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-slate-500 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-slate-400">
+                                Average / bird
+                                <strong className="block text-sm text-emerald-800 tabular-nums dark:text-emerald-300">{sample.avgWeightG.toLocaleString()} g</strong>
+                              </div>
+                            </div>
+                          </section>
+                        );
+                      })}
+
+                      <div className="grid grid-cols-3 gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-[11px] text-slate-600 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-slate-300">
+                        <div>
+                          Birds / min
+                          <strong className={`block text-sm tabular-nums ${bwSummary.totalBirdsWeighed >= minSampleRequired ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                            {bwSummary.totalBirdsWeighed} / {minSampleRequired}
+                          </strong>
+                        </div>
+                        <div>
+                          Net weight
+                          <strong className="block text-sm text-slate-900 tabular-nums dark:text-slate-100">{bwSummary.totalNetWeightG.toLocaleString()} g</strong>
+                        </div>
+                        <div>
+                          Average
+                          <strong className="block text-sm text-emerald-800 tabular-nums dark:text-emerald-300">{bwSummary.avgWeightG ?? 0} g</strong>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="hidden overflow-x-auto border border-slate-200 rounded-xl md:block">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 text-slate-600 text-xs uppercase">
-                        <tr>
-                          <th className="px-3 py-2.5 text-right">Birds Weighed</th>
-                          <th className="px-3 py-2.5 text-right">Basket Wt ({weightUnit})</th>
-                          <th className="px-3 py-2.5 text-right">Total Wt ({weightUnit})</th>
-                          <th className="px-3 py-2.5 text-right">Net Bird Wt (g)</th>
-                          <th className="px-3 py-2.5 text-right">Avg / Bird (g)</th>
-                          <th className="px-3 py-2.5"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {bodyWeightSamples.map((s, idx) => {
-                          const div = weightUnit === 'kg' ? 1000 : 1;
-                          return (
-                            <tr key={s.sampleId}>
-                              <td className="px-3 py-2 text-right">
-                                <input type="number" min={0} value={s.birdsWeighed} onChange={(e) => updateBodyWeightRow(idx, 'birdsWeighed', Number(e.target.value))} className="w-24 px-2 py-1.5 border rounded-md text-right text-sm" />
-                              </td>
-                              <td className="px-3 py-2 text-right">
-                                <input type="number" step="any" min={0} value={s.basketWeightG / div} onChange={(e) => updateBodyWeightRow(idx, 'basket', Number(e.target.value))} className="w-28 px-2 py-1.5 border rounded-md text-right text-sm" />
-                              </td>
-                              <td className="px-3 py-2 text-right">
-                                <input type="number" step="any" min={0} value={s.totalWeightG / div} onChange={(e) => updateBodyWeightRow(idx, 'total', Number(e.target.value))} className="w-28 px-2 py-1.5 border rounded-md text-right text-sm" />
-                              </td>
-                              <td className="px-3 py-2 text-right text-slate-600">{s.netWeightG.toLocaleString()} g</td>
-                              <td className="px-3 py-2 text-right font-semibold text-emerald-700">{s.avgWeightG.toLocaleString()} g</td>
-                              <td className="px-3 py-2 text-right">
-                                <button type="button" onClick={() => setBodyWeightSamples(bodyWeightSamples.filter((_, i) => i !== idx))} className="p-1 text-red-500 hover:text-red-700"><Trash2 className="w-4 h-4" /></button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                      <tfoot className="bg-emerald-50/70 font-semibold border-t">
-                        <tr>
-                          <td className="px-3 py-2.5 text-right">
-                            <span className={bwSummary.totalBirdsWeighed >= minSampleRequired ? 'text-emerald-700' : 'text-red-600'}>
-                              {bwSummary.totalBirdsWeighed} / {minSampleRequired} min
-                            </span>
-                          </td>
-                          <td colSpan={2} className="px-3 py-2.5 text-right text-xs text-slate-500">Overall Average:</td>
-                          <td className="px-3 py-2.5 text-right">{bwSummary.totalNetWeightG.toLocaleString()} g</td>
-                          <td className="px-3 py-2.5 text-right text-emerald-800">{bwSummary.avgWeightG ?? 0} g</td>
-                          <td></td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
+
+                    {/* Desktop Body Weight Table */}
+                    <div className="erp-table-wrap hidden md:block">
+                      <table className="erp-table">
+                        <thead>
+                          <tr>
+                            <th className="text-right">Birds Weighed</th>
+                            <th className="text-right">Basket Wt ({weightUnit})</th>
+                            <th className="text-right">Total Wt ({weightUnit})</th>
+                            <th className="text-right">Net Bird Wt (g)</th>
+                            <th className="text-right">Avg / Bird (g)</th>
+                            <th></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {bodyWeightSamples.map((s, idx) => {
+                            const div = weightUnit === 'kg' ? 1000 : 1;
+                            return (
+                              <tr key={s.sampleId}>
+                                <td className="text-right">
+                                  <input type="number" min={0} value={s.birdsWeighed} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateBodyWeightRow(idx, 'birdsWeighed', Number(e.target.value))} className="erp-input w-24 px-2 py-1.5 text-right text-sm tabular-nums" />
+                                </td>
+                                <td className="text-right">
+                                  <input type="number" step="any" min={0} value={s.basketWeightG / div} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateBodyWeightRow(idx, 'basket', Number(e.target.value))} className="erp-input w-28 px-2 py-1.5 text-right text-sm tabular-nums" />
+                                </td>
+                                <td className="text-right">
+                                  <input type="number" step="any" min={0} value={s.totalWeightG / div} onFocus={(e) => e.currentTarget.select()} onChange={(e) => updateBodyWeightRow(idx, 'total', Number(e.target.value))} className="erp-input w-28 px-2 py-1.5 text-right text-sm tabular-nums" />
+                                </td>
+                                <td className="text-right tabular-nums text-slate-600 dark:text-slate-300">{s.netWeightG.toLocaleString()} g</td>
+                                <td className="text-right font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">{s.avgWeightG.toLocaleString()} g</td>
+                                <td className="text-right">
+                                  <button type="button" onClick={() => setBodyWeightSamples(bodyWeightSamples.filter((_, i) => i !== idx))} className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15"><Trash2 className="h-4 w-4" /></button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="border-t border-emerald-200 bg-emerald-50/70 font-semibold dark:border-emerald-500/25 dark:bg-emerald-500/10">
+                          <tr>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums">
+                              <span className={bwSummary.totalBirdsWeighed >= minSampleRequired ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-600 dark:text-red-400'}>
+                                {bwSummary.totalBirdsWeighed} / {minSampleRequired} min
+                              </span>
+                            </td>
+                            <td colSpan={2} className="px-3.5 py-2.5 text-right text-xs text-slate-500 dark:text-slate-400">Overall Average:</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-slate-900 dark:text-slate-100">{bwSummary.totalNetWeightG.toLocaleString()} g</td>
+                            <td className="px-3.5 py-2.5 text-right tabular-nums text-emerald-800 dark:text-emerald-300">{bwSummary.avgWeightG ?? 0} g</td>
+                            <td></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
                   </>
                 )}
               </div>
             )}
 
-            {/* TAB 4: ENVIRONMENT & LIVE RECONCILIATION (#11) */}
+            {/* TAB 5: ENVIRONMENT & LIVE RECONCILIATION (#11) */}
             {activeTab === 'flock' && (
               <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex-1 max-w-xs">
-                      <label className="block text-xs font-semibold text-emerald-900 mb-1">Actual flock count</label>
+                <div className="flex flex-col justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/90 p-4 dark:border-emerald-500/25 dark:bg-emerald-500/10 sm:flex-row sm:items-center">
+                  <div className="max-w-xs flex-1">
+                    <label className="mb-1 block text-xs font-semibold text-emerald-900 dark:text-emerald-300">Actual flock count</label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       step="1"
-                        min={0}
-                        value={actualFlockCount}
-                        onChange={(e) => setActualFlockCount(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-sm font-semibold"
+                      min={0}
+                      value={actualFlockCount}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => setActualFlockCount(Math.max(0, Number(e.target.value) || 0))}
+                      className="erp-input h-9 font-semibold tabular-nums sm:h-10"
                     />
-                      <p className="mt-1 text-[10px] text-emerald-800">Leave at 0 until a head count is done. An entered count is compared with the expected flock after today’s losses and sales.</p>
+                    <p className="mt-1 text-[11px] text-emerald-800 dark:text-emerald-300/80">
+                      Leave at 0 until a head count is done. Entered count compares against expected flock.
+                    </p>
                   </div>
-                  <div className="text-right">
-                    <p className="text-[10px] text-emerald-700">Book after today’s losses/sales: {bookBalanceAfterDailyEvents.toLocaleString()} · Adjustment: {reconciliationDelta > 0 ? '+' : ''}{reconciliationDelta.toLocaleString()}</p>
-                    <p className="text-xs text-emerald-700 font-medium">Current Actual Flock Total (Live)</p>
-                    <p className="text-2xl font-bold text-emerald-900">{liveActualTotal.toLocaleString()} birds</p>
+                  <div className="text-left sm:text-right">
+                    <p className="text-xs text-emerald-700 tabular-nums dark:text-emerald-300/80">
+                      Book after losses/sales: {bookBalanceAfterDailyEvents.toLocaleString()} · Adj: {reconciliationDelta > 0 ? '+' : ''}{reconciliationDelta.toLocaleString()}
+                    </p>
+                    <p className="mt-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">Current Actual Flock Total (Live)</p>
+                    <p className="text-2xl font-bold text-emerald-900 tabular-nums dark:text-emerald-200">{liveActualTotal.toLocaleString()} birds</p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 sm:gap-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
                   {[
                     ['Water Intake (L)', waterIntakeLiters, setWaterIntakeLiters],
                     ['Temperature (°C)', temperatureC, setTemperatureC],
@@ -1359,14 +2130,16 @@ export function ProductionLogPage() {
                     ['Day Length (min)', dayLengthMin, setDayLengthMin],
                   ].map(([label, val, setter]) => (
                     <div key={String(label)}>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">{String(label)}</label>
+                      <label className="erp-label">{String(label)}</label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="any"
                         min={0}
                         value={Number(val)}
+                        onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) => (setter as (n: number) => void)(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                        className="erp-input h-9 text-sm font-semibold tabular-nums sm:h-10 sm:font-normal"
                       />
                     </div>
                   ))}
@@ -1374,93 +2147,57 @@ export function ProductionLogPage() {
               </div>
             )}
 
-            {/* TAB 5: FEED & MEDICATION */}
-            {activeTab === 'inputs' && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-800">Feed Usage (1 bag = 25 kg)</h3>
-                    <button type="button" onClick={addFeedUsage} className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold hover:underline"><Plus className="w-3.5 h-3.5" /> {feedUsage.length === 0 && previousBatchRecord?.feedUsage?.length ? 'Prefill Feed' : 'Add Feed'}</button>
-                  </div>
-                  {feedUsage.map((f, idx) => (
-                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2">
-                      <div className="mb-2 flex items-center justify-between"><span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Feed entry {idx + 1}</span><button type="button" aria-label="Remove feed entry" onClick={() => setFeedUsage(feedUsage.filter((_, i) => i !== idx))} className="rounded p-1 text-red-500 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button></div>
-                      <div className="grid grid-cols-3 items-end gap-2">
-                        <label className="min-w-0 text-[10px] font-semibold text-slate-500">Feed lot
-                          <select value={f.productUniqueId} onChange={(e) => { const next = [...feedUsage]; next[idx] = { ...f, productUniqueId: e.target.value }; setFeedUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border bg-white px-1 py-2 text-[10px]">
-                            {!feedLots.some((lot) => lot.id === f.productUniqueId) && <option value={f.productUniqueId}>{f.productUniqueId || 'Select lot'}</option>}
-                            {feedLots.map((lot) => (<option key={lot.id} value={lot.id}>{lot.id} ({lot.bal.toFixed(1)} bags)</option>))}
-                          </select>
-                        </label>
-                        <label className="text-[10px] font-semibold text-slate-500">Bags
-                          <input type="number" step="0.01" min={0} max={availableFeedForEntry(idx, f.productUniqueId)} value={f.bagUsed} onChange={(e) => { const max = availableFeedForEntry(idx, f.productUniqueId); const bags = Math.min(max, Math.max(0, Number(e.target.value))); const next = [...feedUsage]; next[idx] = { ...f, bagUsed: bags, kilogramsUsed: bagsToKg(bags) }; setFeedUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border px-1 py-2 text-center text-xs" />
-                        </label>
-                        <label className="text-[10px] font-semibold text-slate-500">Kg
-                          <input type="number" step="0.01" min={0} max={bagsToKg(availableFeedForEntry(idx, f.productUniqueId))} value={f.kilogramsUsed} onChange={(e) => { const maxKg = bagsToKg(availableFeedForEntry(idx, f.productUniqueId)); const kg = Math.min(maxKg, Math.max(0, Number(e.target.value))); const next = [...feedUsage]; next[idx] = { ...f, kilogramsUsed: kg, bagUsed: kgToBags(kg) }; setFeedUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border px-1 py-2 text-center text-xs" />
-                        </label>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-800">Medication & Vaccines</h3>
-                    <button type="button" onClick={() => setMedicationUsage([...medicationUsage, { productUniqueId: medLots[0]?.id || '', category: medLots[0]?.category || 'Medication', qtyUsed: 0, unit: 'ml' }])} className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold hover:underline">
-                      <Plus className="w-3.5 h-3.5" /> Add Medication
-                    </button>
-                  </div>
-                  {medicationUsage.map((m, idx) => (
-                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-2">
-                      <div className="mb-2 flex items-center justify-between"><span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Medication {idx + 1}</span><button type="button" aria-label="Remove medication" onClick={() => setMedicationUsage(medicationUsage.filter((_, i) => i !== idx))} className="rounded p-1 text-red-500 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button></div>
-                      <div className="grid grid-cols-3 items-end gap-2">
-                        <label className="min-w-0 text-[10px] font-semibold text-slate-500">Product lot
-                          <select value={m.productUniqueId} onChange={(e) => { const lot = medLots.find((x) => x.id === e.target.value); const next = [...medicationUsage]; next[idx] = { ...m, productUniqueId: e.target.value, category: lot?.category || m.category }; setMedicationUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border bg-white px-1 py-2 text-[10px]">
-                            <option value={m.productUniqueId}>{m.productUniqueId || 'Select lot'}</option>
-                            {medLots.map((lot) => (<option key={lot.id} value={lot.id}>{lot.id} ({lot.bal.toFixed(1)})</option>))}
-                          </select>
-                        </label>
-                        <label className="text-[10px] font-semibold text-slate-500">Quantity
-                          <input type="number" step="0.01" min={0} value={m.qtyUsed} onChange={(e) => { const next = [...medicationUsage]; next[idx] = { ...m, qtyUsed: Math.max(0, Number(e.target.value)) }; setMedicationUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border px-1 py-2 text-center text-xs" />
-                        </label>
-                        <label className="text-[10px] font-semibold text-slate-500">Unit
-                          <input type="text" value={m.unit} onChange={(e) => { const next = [...medicationUsage]; next[idx] = { ...m, unit: e.target.value }; setMedicationUsage(next); }} className="mt-1 w-full min-w-0 rounded-md border px-1 py-2 text-center text-xs" />
-                        </label>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="sticky bottom-16 z-20 -mx-5 flex flex-col items-stretch justify-between gap-3 border-t border-slate-200 bg-white/95 px-5 py-3 backdrop-blur sm:-mx-6 sm:flex-row sm:items-center sm:px-6 md:bottom-0">
+            {/* Scrollable Mobile Notes Input */}
+            <div className="pt-1 md:hidden">
+              <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Daily notes / observations
+              </label>
               <input
                 type="text"
                 placeholder="Daily notes / observations..."
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                className="erp-input h-9 w-full"
               />
-              <div className="flex gap-2">
+            </div>
+
+            {/* Frozen / Sticky Bottom Save Bar */}
+            <div className="sticky bottom-[calc(3.25rem+1px+env(safe-area-inset-bottom))] z-20 -mx-3.5 flex items-center gap-2 rounded-b-[0.875rem] border-t border-slate-200 bg-white/95 px-3.5 py-2 shadow-[0_-4px_12px_rgba(15,23,42,0.06)] backdrop-blur dark:border-slate-800 dark:bg-[#121A24]/95 dark:shadow-[0_-4px_16px_rgba(0,0,0,0.35)] sm:-mx-5 sm:px-5 md:bottom-0 md:justify-between md:gap-3 md:py-3">
+              <input
+                type="text"
+                placeholder="Daily notes / observations..."
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="erp-input hidden h-10 flex-1 md:block"
+              />
+
+              <div className="flex w-full items-center gap-2 md:w-auto">
                 {editingId && canDelete && !isBatchClosed && (
                   <button
                     type="button"
                     onClick={async () => {
-                      if (profile && confirm('Delete this daily record?')) {
-                        await deleteDailyRecord(editingId, profile.email, profile.role);
-                        resetForm();
-                        await refreshSummariesAndRecent();
-                      }
+                      if (!profile) return;
+                      const ok = await confirm({
+                        title: 'Delete Daily Record',
+                        message: 'Delete this daily production record permanently? Inventory and flock balance summaries will recalculate.',
+                        confirmLabel: 'Delete Record',
+                        tone: 'danger',
+                      });
+                      if (!ok) return;
+                      await deleteDailyRecord(editingId, profile.email, profile.role);
+                      resetForm();
+                      await refreshSummariesAndRecent();
                     }}
-                    className="px-4 py-2.5 bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 font-semibold rounded-lg text-sm"
+                    className="erp-btn-danger h-9 shrink-0 px-3 md:h-auto"
                   >
-                    Delete
+                    <Trash2 className="h-3.5 w-3.5 md:hidden" />
+                    <span className="hidden md:inline">Delete</span>
                   </button>
                 )}
                 <button
                   type="submit"
                   disabled={saving || isBatchClosed || dateSequenceError}
-                  className="px-6 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold rounded-lg text-sm shadow-sm"
+                  className="erp-btn-primary h-9 flex-1 px-4 text-xs shadow-sm md:h-auto md:flex-none md:px-5 md:py-2 md:text-sm"
                 >
                   {saving ? 'Saving...' : editingId || existingForSelection ? 'Save Changes' : 'Save Daily Log'}
                 </button>
@@ -1469,7 +2206,6 @@ export function ProductionLogPage() {
           </div>
         </form>
       )}
-
     </div>
   );
 }

@@ -87,6 +87,17 @@ export function hasLegacyOrderAccess(permissions: PermissionMap): boolean {
     .every((key) => permissions[key as PermissionKey] === undefined);
 }
 
+export function compactPermissions(permissions: PermissionMap | undefined | null): PermissionMap {
+  if (!permissions) return {};
+  const compacted: PermissionMap = {};
+  for (const [key, value] of Object.entries(permissions)) {
+    if (value === true) {
+      compacted[key as PermissionKey] = true;
+    }
+  }
+  return compacted;
+}
+
 export const PERMISSION_MODULES: ModulePermissionSpec[] = [
   {
     module: 'Daily Production',

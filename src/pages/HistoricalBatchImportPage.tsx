@@ -1,9 +1,11 @@
 import { userFriendlyError } from '../utils/userFriendlyError';
 import { useMemo, useState } from 'react';
+import { FileUp } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFarmData } from '../contexts/FarmDataContext';
 import { formatDisplayDate } from '../utils/farmCalculations';
 import { DatabaseWorkbookPanel } from '../components/DatabaseWorkbookPanel';
+import { PageHeader } from '../components/ui/PageHeader';
 import {
   getBatches,
   getCustomersVendors,
@@ -121,6 +123,7 @@ export function HistoricalBatchImportPage() {
   const [feedProductId, setFeedProductId] = useState('');
   const [feedUnitCost, setFeedUnitCost] = useState(14950);
   const [eggUnitPrice, setEggUnitPrice] = useState(5200);
+  const [mobileSection, setMobileSection] = useState<'sqlite' | 'tsv'>('sqlite');
 
   const feedKg = useMemo(() => rows.reduce((sum, row) => sum + row.feedKg, 0), [rows]);
   const crateEquivalent = useMemo(() => rows.reduce((sum, row) => sum + row.crates + row.pieces / 30, 0), [rows]);
@@ -312,57 +315,157 @@ export function HistoricalBatchImportPage() {
     }
   }
 
-  if (!canImportDatabase) return <div className="p-6 text-sm text-red-700">Database import permission is required for historical imports.</div>;
+  if (!canImportDatabase) return <div className="erp-banner-error">Database import permission is required for historical imports.</div>;
 
   return (
-    <div className="max-w-5xl space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Farm Data Import &amp; Export</h1>
-        <p className="mt-1 text-sm text-slate-500">Download, edit and reimport your operational farm database, or use the historical production importer below.</p>
+    <div className="max-w-5xl space-y-4 sm:space-y-6">
+      <div className="hidden sm:block">
+        <PageHeader
+          eyebrow="Database & Migration"
+          title="Farm Data Import & Export"
+          description="Download, edit and reimport your operational farm database, or use the historical production importer below"
+        />
       </div>
-      <DatabaseWorkbookPanel />
-      <h2 className="pt-2 text-lg font-semibold text-slate-800">Specialized historical batch import</h2>
-      <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-        <label className="block text-sm font-medium text-slate-700">Production TSV file
-          <input type="file" accept=".txt,.tsv,text/plain,text/tab-separated-values" onChange={onFileChange} className="mt-2 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-3 file:py-2 file:font-semibold file:text-emerald-800" />
-        </label>
-        {fileName && <p className="text-xs text-slate-500">Selected: {fileName}</p>}
-        {rows.length > 0 && <>
-          <div className="grid gap-3 sm:grid-cols-4">
-            <Summary label="Daily rows" value={rows.length.toLocaleString()} />
-            <Summary label="Batches" value={batchPlans.length.toLocaleString()} />
-            <Summary label="Feed used" value={`${feedKg.toLocaleString()} kg`} />
-            <Summary label="Egg sales" value={`${crateEquivalent.toLocaleString()} crate equivalents`} />
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className="text-xs font-medium text-slate-600">Layer Mash product
-              <select value={feedProductId} onChange={(event) => setFeedProductId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-                <option value="">Select Layer Mash</option>
-                {products.filter((product) => product.category === 'Feed' && /layer mash/i.test(product.productName)).map((product) => <option key={product.id} value={product.id}>{product.productName}</option>)}
-              </select>
-            </label>
-            <label className="text-xs font-medium text-slate-600">Purchase cost per 25 kg bag (₦)
-              <input type="number" min={0} value={feedUnitCost} onChange={(event) => setFeedUnitCost(Number(event.target.value))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
-            <label className="text-xs font-medium text-slate-600">Egg price per crate equivalent (₦)
-              <input type="number" min={0} value={eggUnitPrice} onChange={(event) => setEggUnitPrice(Number(event.target.value))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
-          </div>
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
-            <table className="w-full text-sm"><thead className="bg-slate-50"><tr><th className="px-3 py-2 text-left">Pen</th><th className="px-3 py-2 text-left">Received</th><th className="px-3 py-2 text-right">Age</th><th className="px-3 py-2 text-right">Days</th><th className="px-3 py-2 text-right">Birds</th></tr></thead>
-              <tbody>{batchPlans.map((plan) => <tr key={plan.pen} className="border-t"><td className="px-3 py-2">{plan.pen}</td><td className="px-3 py-2">{formatDisplayDate(plan.receivedDate, farmConfig?.settings.dateFormat)}</td><td className="px-3 py-2 text-right">{plan.ageAtArrival} days</td><td className="px-3 py-2 text-right">{plan.rows.length}</td><td className="px-3 py-2 text-right">5,000</td></tr>)}</tbody>
-            </table>
-          </div>
-          <p className="text-xs text-slate-500">This import creates one feed purchase sized to the supplied feed use, then assigns that lot to every daily record. It posts one Dec 2 sale for all eggs, creates Walkin if missing, and classifies eggs as Big egg by pen.</p>
-        </>}
-        {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-        {status && <p role="status" className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">{status}</p>}
-        <button type="button" onClick={runImport} disabled={running || !rows.length || !feedProductId} className="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{running ? 'Importing…' : 'Import historical data'}</button>
-      </section>
+
+      {/* Mobile Sticky Mode Switcher */}
+      <div className="sticky top-13 z-20 -mx-3 border-b border-[var(--erp-border)] bg-[var(--erp-surface)]/95 px-3 py-2 backdrop-blur-sm md:hidden">
+        <div className="grid grid-cols-2 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setMobileSection('sqlite')}
+            className={`h-8 rounded-md px-2 text-xs font-semibold transition-colors ${
+              mobileSection === 'sqlite'
+                ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-900 dark:text-emerald-400'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            SQLite DB Backup
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSection('tsv')}
+            className={`h-8 rounded-md px-2 text-xs font-semibold transition-colors ${
+              mobileSection === 'tsv'
+                ? 'bg-white text-emerald-700 shadow-xs dark:bg-slate-900 dark:text-emerald-400'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            Batch TSV Import
+          </button>
+        </div>
+      </div>
+
+      <div className={mobileSection === 'sqlite' ? 'block' : 'hidden md:block'}>
+        <DatabaseWorkbookPanel />
+      </div>
+
+      <div className={`space-y-3 ${mobileSection === 'tsv' ? 'block' : 'hidden md:block'}`}>
+        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 sm:text-lg">
+          Specialized Historical Batch Import
+        </h2>
+        <section className="erp-card space-y-4 p-3.5 sm:p-5">
+          <label className="block">
+            <span className="erp-label">Production TSV file</span>
+            <input
+              type="file"
+              accept=".txt,.tsv,text/plain,text/tab-separated-values"
+              onChange={onFileChange}
+              className="mt-1.5 block w-full cursor-pointer text-xs text-slate-600 dark:text-slate-300 sm:text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-50 dark:file:bg-emerald-500/15 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-emerald-800 dark:file:text-emerald-300 hover:file:bg-emerald-100 dark:hover:file:bg-emerald-500/25"
+            />
+          </label>
+          {fileName && <p className="text-xs font-mono text-slate-600 dark:text-slate-400">Selected: {fileName}</p>}
+
+          {rows.length > 0 && (
+            <>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
+                <Summary label="Daily rows" value={rows.length.toLocaleString()} />
+                <Summary label="Batches" value={batchPlans.length.toLocaleString()} />
+                <Summary label="Feed used" value={`${feedKg.toLocaleString()} kg`} />
+                <Summary label="Egg sales" value={`${crateEquivalent.toLocaleString()} crate eq.`} />
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
+                <label className="block">
+                  <span className="erp-label">Layer Mash product</span>
+                  <select value={feedProductId} onChange={(event) => setFeedProductId(event.target.value)} className="erp-select !h-9 text-xs sm:!h-auto sm:text-sm">
+                    <option value="">Select Layer Mash</option>
+                    {products.filter((product) => product.category === 'Feed' && /layer mash/i.test(product.productName)).map((product) => <option key={product.id} value={product.id}>{product.productName}</option>)}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="erp-label">Purchase cost per 25 kg bag (₦)</span>
+                  <input type="number" min={0} value={feedUnitCost} onChange={(event) => setFeedUnitCost(Number(event.target.value))} className="erp-input !h-9 text-xs tabular-nums sm:!h-auto sm:text-sm" />
+                </label>
+                <label className="block">
+                  <span className="erp-label">Egg price per crate equivalent (₦)</span>
+                  <input type="number" min={0} value={eggUnitPrice} onChange={(event) => setEggUnitPrice(Number(event.target.value))} className="erp-input !h-9 text-xs tabular-nums sm:!h-auto sm:text-sm" />
+                </label>
+              </div>
+              {/* Mobile Batch Plan Cards */}
+              <div className="divide-y divide-[var(--erp-border)] rounded-lg border border-[var(--erp-border)] md:hidden">
+                {batchPlans.map((plan) => (
+                  <div key={plan.pen} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">{plan.pen}</p>
+                      <p className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                        {formatDisplayDate(plan.receivedDate, farmConfig?.settings.dateFormat)}
+                      </p>
+                    </div>
+                    <div className="text-right tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
+                      <p className="font-semibold text-slate-900 dark:text-slate-100">{plan.rows.length} days</p>
+                      <p>Age {plan.ageAtArrival}d · 5,000 birds</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {/* Desktop Table */}
+              <div className="erp-table-wrap hidden md:block">
+                <table className="erp-table">
+                  <thead>
+                    <tr>
+                      <th>Pen</th>
+                      <th>Received</th>
+                      <th className="text-right">Age</th>
+                      <th className="text-right">Days</th>
+                      <th className="text-right">Birds</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {batchPlans.map((plan) => (
+                      <tr key={plan.pen}>
+                        <td className="font-semibold text-slate-900 dark:text-slate-100">{plan.pen}</td>
+                        <td className="font-mono text-xs tabular-nums">{formatDisplayDate(plan.receivedDate, farmConfig?.settings.dateFormat)}</td>
+                        <td className="text-right tabular-nums">{plan.ageAtArrival} days</td>
+                        <td className="text-right tabular-nums">{plan.rows.length}</td>
+                        <td className="text-right tabular-nums">5,000</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                This import creates one feed purchase sized to the supplied feed use, then assigns that lot to every daily record. It posts one Dec 2 sale for all eggs, creates Walkin if missing, and classifies eggs as Big egg by pen.
+              </p>
+            </>
+          )}
+
+          {error && <p role="alert" className="erp-banner-error">{error}</p>}
+          {status && <p role="status" className="erp-banner-info">{status}</p>}
+
+          <button type="button" onClick={runImport} disabled={running || !rows.length || !feedProductId} className="erp-btn-primary w-full justify-center !h-9 text-xs sm:w-auto sm:!h-auto sm:text-sm">
+            <FileUp className="w-4 h-4" />
+            {running ? 'Importing…' : 'Import historical data'}
+          </button>
+        </section>
+      </div>
     </div>
   );
 }
 
 function Summary({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 font-semibold text-slate-900">{value}</p></div>;
+  return (
+    <div className="erp-card-muted p-3">
+      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+      <p className="mt-1 font-bold tabular-nums text-slate-900 dark:text-slate-100">{value}</p>
+    </div>
+  );
 }
