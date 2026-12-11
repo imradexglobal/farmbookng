@@ -30,7 +30,7 @@ const STORE = 'operations';
 let onlineListenerInstalled = false;
 let activeSyncTenantId: string | null = null;
 let stopOperationListener: (() => void) | null = null;
-let flushPromise: Promise<void> | null = null;
+const flushPromises = new Map<string, Promise<void>>();
 let retryTimer: number | null = null;
 const statusListeners = new Set<() => void>();
 
@@ -227,8 +227,9 @@ function startRemoteOperationListener(tenantId: string): void {
 export async function flushOutbox(explicitTenantId?: string | null): Promise<void> {
   const tenantId = explicitTenantId ?? getActiveTenantId();
   if (!tenantId) return;
-  if (flushPromise) return flushPromise;
-  flushPromise = (async () => {
+  const existing = flushPromises.get(tenantId);
+  if (existing) return existing;
+  const promise = (async () => {
     try {
       const entries = (await allStored()).filter(
         (entry) => entry.status === 'pending' && entry.operation.tenantId === tenantId
@@ -243,10 +244,11 @@ export async function flushOutbox(explicitTenantId?: string | null): Promise<voi
       }
       notifyStatusChanged();
     } finally {
-      flushPromise = null;
+      flushPromises.delete(tenantId);
     }
   })();
-  return flushPromise;
+  flushPromises.set(tenantId, promise);
+  return promise;
 }
 
 export function startOutboxSync(tenantId?: string): () => void {

@@ -73,7 +73,7 @@ const SIDEBAR_SECTIONS: Array<{
 ];
 
 export function FarmSetupPage() {
-  const { profile, hasPerm } = useAuth();
+  const { profile, hasPerm, refreshMemberships } = useAuth();
   const { farmConfig, batches, lookups, targets, recentRecords, refreshSummariesAndRecent } = useFarmData();
   const { confirm } = useDialog();
 
@@ -452,10 +452,14 @@ export function FarmSetupPage() {
                 e.preventDefault();
                 if (!profile || !canManageSettings) return;
                 setBusy(true);
+                setErr('');
+                setMsg('');
                 try {
                   await saveFarmInfo(info, profile.email, profile.role);
-                  await refreshSummariesAndRecent();
+                  await Promise.all([refreshSummariesAndRecent(), refreshMemberships()]);
                   setMsg('Farm Information saved.');
+                } catch (error) {
+                  setErr(userFriendlyError(error, 'save farm information'));
                 } finally {
                   setBusy(false);
                 }

@@ -274,12 +274,12 @@ async function writeToFirestore() {
     const { getFirestore, collection, doc, writeBatch } = await import('firebase/firestore');
 
     const fbApp = initializeApp({
-      apiKey: process.env.VITE_FIREBASE_API_KEY || 'AIzaSyBiJrAZtfeWLA29nMV7rr_PNVVpHLnMtDM',
-      authDomain: 'farmbookng.firebaseapp.com',
-      projectId: 'farmbookng',
-      storageBucket: 'farmbookng.firebasestorage.app',
-      messagingSenderId: '397046669973',
-      appId: '1:397046669973:web:b179231a410efa9749f19c',
+      apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '',
+      authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+      projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || '',
+      storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+      messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+      appId: process.env.VITE_FIREBASE_APP_ID || '',
     });
     const fbAuth = getAuth(fbApp);
     await signInWithEmailAndPassword(fbAuth, authEmail, authPassword);

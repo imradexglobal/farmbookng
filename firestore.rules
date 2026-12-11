@@ -317,6 +317,9 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.status == 'pending'
           && request.resource.data.role == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.role
           && request.resource.data.permissions == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.permissions
+          && request.resource.data.get('assignedUnitIds', []) == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.get('assignedUnitIds', [])
+          && request.resource.data.get('authorizedUnits', []) == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.get('authorizedUnits', [])
+          && request.resource.data.get('hasAllUnitsAccess', false) == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.get('hasAllUnitsAccess', false)
           && request.resource.data.active == true
           && request.resource.data.inviteStatus == 'accepted';
 
@@ -589,6 +592,9 @@ service cloud.firestore {
             && resource.data.email != null
             && resource.data.email.lower() == authEmailLower()
             && exists(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower()))
+            && get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.status == 'pending'
+            && request.resource.data.accountRole == get(/databases/$(database)/documents/farms/$(tenantId)/invites/$(authEmailLower())).data.role
+            && request.resource.data.accountActive == true
             && request.resource.data.inviteStatus == 'accepted'
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['authUid', 'inviteStatus', 'acceptedAt', 'accountActive', 'accountRole', 'tenantId']))
         );

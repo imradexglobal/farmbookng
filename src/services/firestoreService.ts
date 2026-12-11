@@ -37,8 +37,10 @@ import { validateOrderItems } from '../utils/transactionValidation';
 import { buildOrderStockMovements, buildStockMovementReversal } from '../utils/stockMovementBuilder';
 import { validatePaymentAllocations } from '../utils/paymentAllocation';
 import { isFeedItem, isNonEggInventoryItem } from '../utils/inventoryCategories';
+import { buildFarmSummariesFromData, type SummaryBuilderInput } from '../utils/summaryBuilder';
 import { queueMutation } from './outboxService';
 import {
+  farmDocRef,
   getActiveTenantId,
   requireActiveTenantId,
   subscribeToActiveTenantChange,
@@ -208,6 +210,65 @@ export async function fetchLookups(): Promise<Record<string, LookupItem[]>> {
     result[lookup.id] = lookup.items ?? [];
   });
   return result;
+}
+
+export const getAllLookupDocs = () =>
+  fetchCollection<{ id: string; [key: string]: unknown }>('lookups');
+
+export async function saveLookupDoc(
+  docId: string,
+  data: Record<string, unknown>,
+  userEmail: string,
+  role: UserRole,
+  isNew: boolean
+) {
+  const tenantId = requireActiveTenantId();
+  const { id: _id, tenantId: _tenantId, ...rest } = data;
+  const cleanPayload = stripUndefined(withTenantId(rest, tenantId));
+  await setDoc(tenantDoc('lookups', docId, tenantId), cleanPayload, { merge: false });
+  await logAudit(userEmail, role, isNew ? 'create' : 'update', 'lookups', docId, `Saved lookup ${docId}`);
+}
+
+export const getAllFarmConfigDocs = () =>
+  fetchCollection<{ id: string; [key: string]: unknown }>('farmConfig');
+
+export async function saveFarmConfigDoc(
+  docId: string,
+  data: Record<string, unknown>,
+  userEmail: string,
+  role: UserRole,
+  isNew: boolean
+) {
+  const tenantId = requireActiveTenantId();
+  const { id: _id, tenantId: _tenantId, ...rest } = data;
+  const updatedAt = new Date().toISOString();
+  const cleanPayload = stripUndefined(withTenantId({ ...rest, updatedAt }, tenantId));
+  await setDoc(tenantDoc('farmConfig', docId, tenantId), cleanPayload, { merge: true });
+  if (docId === 'info' && typeof rest.farmName === 'string' && rest.farmName.trim()) {
+    await setDoc(
+      farmDocRef(tenantId),
+      {
+        tenantId,
+        farmName: rest.farmName.trim(),
+        farmCode: typeof rest.farmCode === 'string' ? rest.farmCode.trim() : '',
+        updatedAt,
+      },
+      { merge: true }
+    ).catch(() => {
+      // Non-admin users with setup/import permissions may update farmConfig/info without root farm write access.
+    });
+  }
+  await logAudit(userEmail, role, isNew ? 'create' : 'update', 'farmConfig', docId, `Saved farm configuration ${docId}`);
+}
+
+export const getAllSummariesDocs = () =>
+  fetchCollection<{ id: string; [key: string]: unknown }>('summaries');
+
+export async function saveSummaryDoc(docId: string, data: Record<string, unknown>) {
+  const tenantId = requireActiveTenantId();
+  const { id: _id, tenantId: _tenantId, ...rest } = data;
+  const cleanPayload = stripUndefined(withTenantId(rest, tenantId));
+  await setDoc(tenantDoc('summaries', docId, tenantId), cleanPayload, { merge: false });
 }
 
 export const getBatches = () => fetchCollection<Batch>('batches', orderBy('registrationId', 'desc'));
@@ -850,6 +911,33 @@ export async function saveStockMovement(
   await logAudit(userEmail, role, 'create', 'stockMovements', docId, `${movement.movementType}: ${movement.productName} (${movement.quantity} ${movement.unit})`);
 }
 
+export async function importStockMovement(
+  movement: Omit<StockMovement, 'id'>,
+  docId: string,
+  userEmail: string,
+  role: UserRole,
+  isNew: boolean
+) {
+  if (!Number.isFinite(movement.quantity) || movement.quantity < 0) {
+    throw new Error('Stock movement quantity cannot be negative.');
+  }
+  if (!Number.isFinite(movement.unitCost) || movement.unitCost < 0) {
+    throw new Error('Stock movement unit cost cannot be negative.');
+  }
+  const tenantId = requireActiveTenantId();
+  const cleanMovement = stripUndefined(withTenantId(movement, tenantId));
+  await setDoc(tenantDoc('stockMovements', docId, tenantId), cleanMovement, { merge: !isNew });
+  await queueMutation('stockMovements', docId, 'upsert', cleanMovement, `stock-movement:${docId}`);
+  await logAudit(
+    userEmail,
+    role,
+    isNew ? 'create' : 'update',
+    'stockMovements',
+    docId,
+    `${movement.movementType}: ${movement.productName} (${movement.quantity} ${movement.unit})`
+  );
+}
+
 function applyPaymentDelta(summary: FarmSummaries, payment: Omit<Payment, 'id'>, sign: 1 | -1) {
   if (!summary.financeTotals) {
     summary.financeTotals = { totalSales: 0, totalPurchases: 0, totalExpenses: 0, totalPaymentsReceived: 0, totalPaymentsMade: 0, bankInflow: 0, cashInflow: 0, bankOutflow: 0, cashOutflow: 0 };
@@ -1145,3 +1233,42 @@ export async function saveCustomPositions(
 
 export const getAuditLogs = (maxRows = 100) =>
   fetchCollection<AuditLogEntry>('auditLogs', orderBy('timestamp', 'desc'), limit(maxRows));
+
+export async function rebuildFarmSummaries(
+  options?: Partial<SummaryBuilderInput>
+): Promise<FarmSummaries> {
+  const tenantId = requireActiveTenantId();
+  const [
+    batches,
+    dailyRecords,
+    orders,
+    payments,
+    customers,
+    expenses,
+    feedStockAdjustments,
+  ] = await Promise.all([
+    options?.batches ?? getBatches(),
+    options?.dailyRecords ?? getAllDailyRecords(),
+    options?.orders ?? getAllOrders(),
+    options?.payments ?? getAllPayments(),
+    options?.customers ?? getCustomersVendors(),
+    options?.expenses ?? getAllExpenses(),
+    options?.feedStockAdjustments ?? getAllFeedStockAdjustments(),
+  ]);
+  const summary = buildFarmSummariesFromData({
+    batches,
+    dailyRecords,
+    orders,
+    payments,
+    customers,
+    expenses,
+    feedStockAdjustments,
+    eggsPerCrate: options?.eggsPerCrate,
+  });
+  await setDoc(
+    tenantDoc('summaries', 'farmTotals', tenantId),
+    stripUndefined(withTenantId(summary, tenantId)),
+    { merge: false }
+  );
+  return summary;
+}

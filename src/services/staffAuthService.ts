@@ -348,8 +348,13 @@ export async function updateStaffLoginUsername(staff: StaffMember, username: str
     });
     transaction.update(memberRef, { username: nextUsername, tenantId });
     transaction.update(staffRef, { username: nextUsername, tenantId });
-    if (oldSnap?.exists() && (!oldSnap.data().tenantId || oldSnap.data().tenantId === tenantId)) {
-      transaction.delete(oldSnap.ref);
+    if (oldSnap?.exists()) {
+      const oldTenantId = oldSnap.data().tenantId;
+      if (oldTenantId === tenantId) {
+        transaction.delete(oldSnap.ref);
+      } else if (!oldTenantId && oldSnap.data().uid === staff.authUid) {
+        transaction.update(oldSnap.ref, { active: false, tenantId });
+      }
     }
   });
   await logAudit(adminEmail, adminRole, 'update', 'members', staff.authUid, `Changed login username for staff #${staff.staffId} to ${nextUsername}`);

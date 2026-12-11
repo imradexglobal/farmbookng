@@ -9,7 +9,7 @@ import type {
   GeneralSettings,
 } from '../types/farmConfig';
 import { getDocumentCacheFirst, logAudit } from './firestoreService';
-import { tenantDoc, withTenantId } from './tenantPaths';
+import { farmDocRef, requireActiveTenantId, tenantDoc, withTenantId } from './tenantPaths';
 
 export const DEFAULT_FARM_INFO: FarmInfo = {
   farmName: 'Farm Book Ng',
@@ -205,11 +205,27 @@ export async function getFarmConfigBundle(lookups: Record<string, LookupItem[]>,
 }
 
 export async function saveFarmInfo(info: FarmInfo, adminEmail: string, role: UserRole) {
+  const tenantId = requireActiveTenantId();
+  const updatedAt = new Date().toISOString();
   await setDoc(
-    tenantDoc('farmConfig', 'info'),
-    withTenantId({ ...info, updatedAt: new Date().toISOString() }),
+    tenantDoc('farmConfig', 'info', tenantId),
+    withTenantId({ ...info, updatedAt }, tenantId),
     { merge: true }
   );
+  if (info.farmName?.trim()) {
+    await setDoc(
+      farmDocRef(tenantId),
+      {
+        tenantId,
+        farmName: info.farmName.trim(),
+        farmCode: (info.farmCode || '').trim(),
+        updatedAt,
+      },
+      { merge: true }
+    ).catch(() => {
+      // Non-admin users with can_edit_farm_setup may update farmConfig/info without root farm metadata write access.
+    });
+  }
   await logAudit(adminEmail, role, 'update', 'farmConfig', 'info', `Updated Farm Info (${info.farmName})`);
 }
 

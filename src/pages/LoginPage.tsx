@@ -4,7 +4,7 @@ import { Egg, Lock, Mail, User } from 'lucide-react';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeToggle } from '../components/ThemeToggle';
-import { auth } from '../lib/firebase';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
 
 export function LoginPage() {
   const { signIn, signUp } = useAuth();
@@ -40,6 +40,10 @@ export function LoginPage() {
     setMessage('');
     if (!cleanEmail.includes('@')) {
       setError('Enter your account email address above to receive a password reset link.');
+      return;
+    }
+    if (!isFirebaseConfigured) {
+      setError('Firebase is not configured. Add VITE_FIREBASE_* variables to enable password resets.');
       return;
     }
     setBusy(true);

@@ -171,6 +171,40 @@ describe.runIf(Boolean(emulatorHost))('Firestore Multi-Tenant Security Rules', (
         tenantId: 'farm-b',
         farmName: 'Beta Eggs',
       });
+      await setDoc(doc(db, 'farms', 'farm-b', 'products', 'P1'), {
+        tenantId: 'farm-b',
+        productId: 1,
+        productName: 'Layer Mash',
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'customersVendors', 'C1'), {
+        tenantId: 'farm-b',
+        customerId: 1,
+        companyName: 'Beta Customer',
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'payments', 'PAY1'), {
+        tenantId: 'farm-b',
+        paymentId: 1,
+        amountPaid: 5000,
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'expenses', 'EXP1'), {
+        tenantId: 'farm-b',
+        expenseId: 1,
+        amount: 2500,
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'staff', '1'), {
+        tenantId: 'farm-b',
+        staffId: 1,
+        email: 'limited@test.local',
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'lookups', 'customPositions'), {
+        tenantId: 'farm-b',
+        items: ['Attendant'],
+      });
+      await setDoc(doc(db, 'farms', 'farm-b', 'auditLogs', 'LOG1'), {
+        tenantId: 'farm-b',
+        action: 'create',
+        entity: 'batches',
+      });
 
       // Legacy root doc should be inaccessible to clients
       await setDoc(doc(db, 'batches', 'LEGACY_B1'), { batchId: 'LEGACY_B1', buildingName: 'Pen 1' });
@@ -282,6 +316,13 @@ describe.runIf(Boolean(emulatorHost))('Firestore Multi-Tenant Security Rules', (
     await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'orders', '1')));
     await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'summaries', 'farmTotals')));
     await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'farmConfig', 'info')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'products', 'P1')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'customersVendors', 'C1')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'payments', 'PAY1')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'expenses', 'EXP1')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'staff', '1')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'lookups', 'customPositions')));
+    await assertFails(getDoc(doc(ownerADb, 'farms', 'farm-b', 'auditLogs', 'LOG1')));
     await assertFails(
       setDoc(doc(ownerADb, 'farms', 'farm-b', 'batches', 'HACK'), {
         tenantId: 'farm-b',
@@ -290,6 +331,11 @@ describe.runIf(Boolean(emulatorHost))('Firestore Multi-Tenant Security Rules', (
     );
     await assertFails(updateDoc(doc(ownerADb, 'farms', 'farm-b', 'orders', '1'), { totalAmount: 0 }));
     await assertFails(deleteDoc(doc(ownerADb, 'farms', 'farm-b', 'batches', 'B1')));
+    await assertFails(updateDoc(doc(ownerADb, 'farms', 'farm-b'), { farmName: 'Hijacked' }));
+
+    // Own farm root metadata update allowed for admin when ownerUid stays immutable
+    await assertSucceeds(updateDoc(doc(ownerADb, 'farms', 'farm-a'), { farmName: 'Alpha Poultry Ltd' }));
+    await assertFails(updateDoc(doc(ownerADb, 'farms', 'farm-a'), { ownerUid: 'someone-else' }));
 
     // Missing, mismatched, or mutated tenantId denied in own farm
     await assertFails(
@@ -491,9 +537,80 @@ describe.runIf(Boolean(emulatorHost))('Firestore Multi-Tenant Security Rules', (
         active: true,
         inviteStatus: 'accepted',
         permissions: { can_read_production: true, can_read_batches: true },
+        assignedUnitIds: [],
         authorizedUnits: ['*'],
         hasAllUnitsAccess: true,
       })
     );
+
+    // Limited invite cannot escalate unit scope or tamper with staff accountRole
+    const limitedDb = testEnv
+      .authenticatedContext('limited-1', { email: 'limited@test.local', email_verified: true })
+      .firestore();
+    await assertSucceeds(
+      setDoc(doc(ownerBDb, 'farms', 'farm-b', 'invites', 'limited@test.local'), {
+        id: 'limited@test.local',
+        tenantId: 'farm-b',
+        farmName: 'Beta Eggs',
+        email: 'limited@test.local',
+        staffProfileId: '1',
+        role: 'staff',
+        permissions: { can_read_production: true },
+        assignedUnitIds: ['u1'],
+        authorizedUnits: ['u1', 'Pen 1'],
+        hasAllUnitsAccess: false,
+        status: 'pending',
+        invitedByEmail: 'ownerb@test.local',
+      })
+    );
+    await assertFails(
+      setDoc(doc(limitedDb, 'farms', 'farm-b', 'members', 'limited-1'), {
+        uid: 'limited-1',
+        tenantId: 'farm-b',
+        email: 'limited@test.local',
+        role: 'staff',
+        active: true,
+        inviteStatus: 'accepted',
+        permissions: { can_read_production: true },
+        assignedUnitIds: ['u1'],
+        authorizedUnits: ['*'],
+        hasAllUnitsAccess: true,
+      })
+    );
+    await assertFails(
+      updateDoc(doc(limitedDb, 'farms', 'farm-b', 'staff', '1'), {
+        tenantId: 'farm-b',
+        authUid: 'limited-1',
+        inviteStatus: 'accepted',
+        accountActive: true,
+        accountRole: 'owner',
+      })
+    );
+    const validAcceptBatch = writeBatch(limitedDb);
+    validAcceptBatch.set(doc(limitedDb, 'farms', 'farm-b', 'members', 'limited-1'), {
+      uid: 'limited-1',
+      tenantId: 'farm-b',
+      email: 'limited@test.local',
+      role: 'staff',
+      active: true,
+      inviteStatus: 'accepted',
+      permissions: { can_read_production: true },
+      assignedUnitIds: ['u1'],
+      authorizedUnits: ['u1', 'Pen 1'],
+      hasAllUnitsAccess: false,
+    });
+    validAcceptBatch.update(doc(limitedDb, 'farms', 'farm-b', 'staff', '1'), {
+      tenantId: 'farm-b',
+      authUid: 'limited-1',
+      inviteStatus: 'accepted',
+      accountActive: true,
+      accountRole: 'staff',
+    });
+    validAcceptBatch.update(doc(limitedDb, 'farms', 'farm-b', 'invites', 'limited@test.local'), {
+      tenantId: 'farm-b',
+      status: 'accepted',
+      acceptedByUid: 'limited-1',
+    });
+    await assertSucceeds(validAcceptBatch.commit());
   });
 });

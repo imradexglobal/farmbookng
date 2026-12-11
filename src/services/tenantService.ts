@@ -266,14 +266,15 @@ export async function acceptPendingFarmInvite(fbUser: User, invite: FarmInvite):
     createdAt: nowIso,
   };
 
-  await setDoc(tenantDoc('members', fbUser.uid, tenantId), memberPayload);
-  await setDoc(
+  const batch = writeBatch(db);
+  batch.set(tenantDoc('members', fbUser.uid, tenantId), memberPayload);
+  batch.set(
     tenantDoc('invites', invite.id, tenantId),
     { status: 'accepted', acceptedAt, acceptedByUid: fbUser.uid, tenantId },
     { merge: true }
   );
   if (invite.staffProfileId) {
-    await setDoc(
+    batch.set(
       tenantDoc('staff', invite.staffProfileId, tenantId),
       {
         tenantId,
@@ -284,8 +285,9 @@ export async function acceptPendingFarmInvite(fbUser: User, invite: FarmInvite):
         accountRole: invite.role,
       },
       { merge: true }
-    ).catch(() => {});
+    );
   }
+  await batch.commit();
   await setDoc(
     doc(db, 'users', fbUser.uid),
     {

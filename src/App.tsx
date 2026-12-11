@@ -143,7 +143,7 @@ function AppRoutes() {
           <Route path="staff" element={<ProtectedRoute perm="can_read_staff"><StaffPage /></ProtectedRoute>} />
           <Route path="farm-setup" element={<ProtectedRoute perm="can_read_farm_setup"><FarmSetupPage /></ProtectedRoute>} />
           <Route path="audit" element={<ProtectedRoute perm="can_view_audit"><AuditLogsPage /></ProtectedRoute>} />
-          <Route path="data-import" element={<ProtectedRoute><HistoricalBatchImportPage /></ProtectedRoute>} />
+          <Route path="data-import" element={<ProtectedRoute perm="can_manage_database_imports"><HistoricalBatchImportPage /></ProtectedRoute>} />
         </Route>
       </Routes>
     </Suspense>

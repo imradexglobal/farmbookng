@@ -42,23 +42,34 @@ VITE_USE_EMULATOR=false
    ```
 
 ## 4. Deploy Rules, Indexes & Web App
+> See `docs/MULTI_TENANT_ARCHITECTURE_AND_RUNBOOK.md` before deploying multi-tenant rules to an existing live single-farm project—indexes and `migration/backfill_legacy_farm_to_tenant.mjs` must run before enforcing `firestore.rules`.
+
 ```bash
-firebase deploy --only firestore:rules,firestore:indexes
+firebase deploy --only firestore:indexes
+firebase deploy --only firestore:rules
 npm run build
 firebase deploy --only hosting
 ```
 
-## 5. User & Role Provisioning (RBAC)
-Create users in **Firebase Console → Authentication**, then create a matching document in Firestore `users/{uid}`:
+## 5. User & Role Provisioning (Multi-Tenant RBAC)
+Users sign up in the app and verify their email, then either register a new farm (`/onboarding` or `/farms/new`) or accept an invitation created from **Staff & Access Control**. Per-farm access lives in `farms/{tenantId}/members/{uid}`:
 ```json
 {
+  "uid": "firebase-auth-uid",
+  "tenantId": "farm_example_123",
   "email": "manager@autoxlfarm.com",
   "displayName": "Farm Manager",
   "role": "manager",
-  "active": true
+  "active": true,
+  "inviteStatus": "accepted",
+  "permissions": {},
+  "assignedUnitIds": [],
+  "authorizedUnits": ["*"],
+  "hasAllUnitsAccess": true
 }
 ```
-Supported roles: `admin`, `manager`, `staff`, `accountant`.
+Supported roles: `owner`, `admin`, `manager`, `staff`, `accountant`.
+
 
 ## 6. Database Backup & Restoration Procedure
 - **Automated Daily Cloud Backups (Recommended):** Enable **Firestore Scheduled Backups** in Google Cloud Console (`gcloud firestore backups schedules create --database="(default)" --recurrence=daily --retention=30d`).

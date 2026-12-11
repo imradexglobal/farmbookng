@@ -10,7 +10,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { deleteField, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { auth, authPersistenceReady, db } from '../lib/firebase';
+import { auth, authPersistenceReady, db, isFirebaseConfigured } from '../lib/firebase';
 import {
   acceptPendingFarmInvite,
   createFarmWithOwner,
@@ -299,6 +299,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * Supports signing in with either email or staff username.
    */
   const signIn = async (identifier: string, password: string) => {
+    if (!isFirebaseConfigured) {
+      throw new Error('Firebase is not configured. Add VITE_FIREBASE_* variables to enable sign-in.');
+    }
     signInValidationInProgress.current = true;
     setSigningIn(true);
     const clean = identifier.trim();
@@ -342,6 +345,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signUp = async (email: string, password: string, displayName?: string) => {
+    if (!isFirebaseConfigured) {
+      throw new Error('Firebase is not configured. Add VITE_FIREBASE_* variables to enable registration.');
+    }
     const cleanEmail = email.trim().toLowerCase();
     const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
     const cleanName = (displayName || '').trim();

@@ -10,11 +10,18 @@ import {
   subscribeToActiveTenantChange,
   TENANT_ID_PATTERN,
   tenantCacheKey,
+  tenantCollection,
+  tenantDoc,
   withTenantId,
 } from './tenantPaths';
 
 vi.mock('../lib/firebase', () => ({
-  db: {},
+  db: { __isMockDb: true },
+}));
+
+vi.mock('firebase/firestore', () => ({
+  collection: (_db: unknown, ...segments: string[]) => ({ path: segments.join('/') }),
+  doc: (_db: unknown, ...segments: string[]) => ({ path: segments.join('/') }),
 }));
 
 describe('tenantPaths', () => {
@@ -69,5 +76,17 @@ describe('tenantPaths', () => {
     expect(TENANT_ID_PATTERN.test(id1)).toBe(true);
     expect(id1.startsWith('farm_greenfield-poultry-farms_')).toBe(true);
     expect(generateDefaultFarmCode('Babagiwa Poultry')).toMatch(/^BP-\d{2}$/);
+  });
+
+  it('builds tenant-scoped Firestore paths and blocks invalid or missing tenants', () => {
+    expect(() => tenantCollection('batches')).toThrow(/no active farm selected/i);
+    expect(() => tenantDoc('batches', 'B1')).toThrow(/no active farm selected/i);
+
+    setActiveTenantContext('farm-alpha');
+    expect(tenantCollection('batches').path).toBe('farms/farm-alpha/batches');
+    expect(tenantDoc('orders', '1001').path).toBe('farms/farm-alpha/orders/1001');
+    expect(tenantDoc('summaries', 'farmTotals', 'farm-beta').path).toBe('farms/farm-beta/summaries/farmTotals');
+    expect(() => tenantDoc('batches', '')).toThrow(/invalid document id/i);
+    expect(() => tenantDoc('batches', 'bad/id')).toThrow(/invalid document id/i);
   });
 });

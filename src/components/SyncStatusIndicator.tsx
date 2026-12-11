@@ -9,7 +9,7 @@ interface SyncStatusIndicatorProps {
 }
 
 export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatusIndicatorProps) {
-  const { isOnline } = useAuth();
+  const { isOnline, activeTenantId } = useAuth();
   const [pendingCount, setPendingCount] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [checking, setChecking] = useState(true);
@@ -18,7 +18,10 @@ export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatu
   useEffect(() => {
     let active = true;
     const refresh = async () => {
-      const [count, latestError] = await Promise.all([getPendingOutboxCount(), getPendingOutboxError()]);
+      const [count, latestError] = await Promise.all([
+        getPendingOutboxCount(activeTenantId),
+        getPendingOutboxError(activeTenantId),
+      ]);
       if (active) {
         setPendingCount(count);
         setSyncError(latestError);
@@ -31,7 +34,7 @@ export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatu
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [activeTenantId]);
 
   const failed = isOnline && pendingCount > 0 && Boolean(syncError);
   const syncing = isOnline && pendingCount > 0 && !failed;
@@ -92,7 +95,7 @@ export function SyncStatusIndicator({ compact = false, dark = false }: SyncStatu
           disabled={retrying}
           onClick={() => {
             setRetrying(true);
-            void flushOutbox().finally(() => setRetrying(false));
+            void flushOutbox(activeTenantId).finally(() => setRetrying(false));
           }}
           className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
           title={syncError ?? 'Retry pending uploads'}
